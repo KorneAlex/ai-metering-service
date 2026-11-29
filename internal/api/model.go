@@ -7,6 +7,12 @@ type Metadata struct {
 	TenantID  string    `json:"tenant_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// CreatedBy / UpdatedBy record the authenticated caller behind each
+	// mutation — the forwarded proxy identity, empty when none was
+	// present. The audit trail for a financial system: who changed the
+	// limit, not just when.
+	CreatedBy string `json:"created_by,omitempty"`
+	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
 type Rate struct {

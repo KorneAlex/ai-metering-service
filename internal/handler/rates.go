@@ -51,7 +51,7 @@ func (h *RatesHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
-	res, err := h.store.CreateRate(c.Request.Context(), getTenantID(c), &rate)
+	res, err := h.store.CreateRate(c.Request.Context(), getTenantID(c), &rate, getActor(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotCreateRate, "failed to create rate"))
 		return
@@ -73,7 +73,7 @@ func (h *RatesHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
-	res, err := h.store.UpdateRate(c.Request.Context(), getTenantID(c), c.Param("id"), &rate)
+	res, err := h.store.UpdateRate(c.Request.Context(), getTenantID(c), c.Param("id"), &rate, getActor(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotUpdateRate, "failed to update rate"))
 		return

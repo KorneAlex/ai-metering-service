@@ -128,6 +128,32 @@ func doRequestTenant(t *testing.T, method, path string, body any, tenantID strin
 	return resp
 }
 
+func doRequestWithHeaders(t *testing.T, method, path string, body any, headers map[string]string) *http.Response {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, baseURL()+path, r)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant", tenant)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return resp
+}
+
 func readBody(t *testing.T, resp *http.Response) []byte {
 	t.Helper()
 	defer resp.Body.Close()
@@ -149,6 +175,40 @@ func requireStatus(t *testing.T, resp *http.Response, expected int) {
 // --- Rates ---
 
 func TestRates_CRUD(t *testing.T) {
+	// The forwarded proxy identity is recorded as the mutation's actor —
+	// the audit trail (who changed the config, not just when).
+	doRequestWithActor := func(method, path string, body any, actor string) *http.Response {
+		return doRequestWithHeaders(t, method, path, body, map[string]string{"X-Forwarded-User": actor})
+	}
+	actorResp := doRequestWithActor("POST", "/api/v1/rates", map[string]any{
+		"name":  "e2e-actor-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 1}}},
+	}, "ops-alice@example.com")
+	requireStatus(t, actorResp, http.StatusCreated)
+	var actorCreated map[string]any
+	json.Unmarshal(readBody(t, actorResp), &actorCreated)
+	actorMeta := actorCreated["metadata"].(map[string]any)
+	if actorMeta["created_by"] != "ops-alice@example.com" || actorMeta["updated_by"] != "ops-alice@example.com" {
+		t.Errorf("actor not recorded: created_by=%v updated_by=%v", actorMeta["created_by"], actorMeta["updated_by"])
+	}
+	actorResp = doRequestWithActor("PUT", "/api/v1/rates/"+actorMeta["id"].(string), map[string]any{
+		"name":  "e2e-actor-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}, "ops-bob@example.com")
+	requireStatus(t, actorResp, http.StatusOK)
+	var actorUpdated map[string]any
+	json.Unmarshal(readBody(t, actorResp), &actorUpdated)
+	actorMeta = actorUpdated["metadata"].(map[string]any)
+	if actorMeta["created_by"] != "ops-alice@example.com" {
+		t.Errorf("created_by must survive updates: %v", actorMeta["created_by"])
+	}
+	if actorMeta["updated_by"] != "ops-bob@example.com" {
+		t.Errorf("updated_by must track the last actor: %v", actorMeta["updated_by"])
+	}
+	actorResp = doRequest(t, "DELETE", "/api/v1/rates/"+actorMeta["id"].(string), nil)
+	requireStatus(t, actorResp, http.StatusNoContent)
+	actorResp.Body.Close()
+
 	rate := map[string]any{
 		"name": "standard",
 		"items": []map[string]any{

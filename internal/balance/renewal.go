@@ -32,6 +32,7 @@ package balance
 import (
 	"context"
 	"fmt"
+	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"log"
 	"strconv"
 	"sync"
@@ -305,6 +306,7 @@ func rebuildBalance(ctx context.Context, s store.Store, kv store.KeyStore, budge
 	balance := opening - currentSpent
 
 	balanceKey := admission.BuildBalanceKey(tenantID, budget.Metadata.ID)
+	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, balance)
 	if err := kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(balance, 10)); err != nil {
 		return 0, fmt.Errorf("set balance: %w", err)
 	}
@@ -339,6 +341,7 @@ func (r *Renewer) renew(ctx context.Context, rn *store.BudgetRenewal) error {
 	// writes.
 	newBalance := NewBalance(budget.Spec, policies, rn.PrevSpent) - rn.CurrentSpent
 	balanceKey := admission.BuildBalanceKey(tenantID, budget.Metadata.ID)
+	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, newBalance)
 	if err := r.kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(newBalance, 10)); err != nil {
 		return fmt.Errorf("set balance for budget %s: %w", budget.Metadata.ID, err)
 	}

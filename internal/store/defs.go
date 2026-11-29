@@ -16,8 +16,11 @@ var ErrKeyNotFound = errors.New("key not found")
 type Store interface {
 	ListRates(ctx context.Context, tenantID string, pg Pagination) (*api.Listing[api.RateResource], error)
 	GetRate(ctx context.Context, tenantID, id string) (*api.RateResource, error)
-	CreateRate(ctx context.Context, tenantID string, rate *api.Rate) (*api.RateResource, error)
-	UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate) (*api.RateResource, error)
+	// The actor parameter on every mutation records the authenticated
+	// caller (the forwarded proxy identity) in created_by/updated_by —
+	// the audit trail for operator-facing financial configuration.
+	CreateRate(ctx context.Context, tenantID string, rate *api.Rate, actor string) (*api.RateResource, error)
+	UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate, actor string) (*api.RateResource, error)
 	DeleteRate(ctx context.Context, tenantID, id string) error
 
 	// Catalog rates — the global pricing catalog. Not part of the
@@ -37,14 +40,14 @@ type Store interface {
 	// service-wide loops (renewal, reconcile), which are not scoped to a
 	// tenant; management APIs must never use it.
 	ListAllBudgets(ctx context.Context, pg Pagination) (*api.Listing[api.BudgetResource], error)
-	CreateBudget(ctx context.Context, tenantID string, budget *api.Budget, callback func(res *api.BudgetResource) error) (*api.BudgetResource, error)
-	UpdateBudget(ctx context.Context, tenantID, id string, budget *api.Budget, callback func(previousLimit int64, res *api.BudgetResource) error) (*api.BudgetResource, int64, error)
+	CreateBudget(ctx context.Context, tenantID string, budget *api.Budget, actor string, callback func(res *api.BudgetResource) error) (*api.BudgetResource, error)
+	UpdateBudget(ctx context.Context, tenantID, id string, budget *api.Budget, actor string, callback func(previousLimit int64, res *api.BudgetResource) error) (*api.BudgetResource, int64, error)
 	DeleteBudget(ctx context.Context, tenantID, id string, callback func() error) error
 
 	ListBudgetPolicies(ctx context.Context, tenantID string, pg Pagination) (*api.Listing[api.BudgetPolicyResource], error)
 	GetBudgetPolicy(ctx context.Context, tenantID, id string) (*api.BudgetPolicyResource, error)
-	CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error)
-	UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error)
+	CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error)
+	UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error)
 	DeleteBudgetPolicy(ctx context.Context, tenantID, id string) error
 
 	// FindPoliciesWithRates resolves every policy matching the identity,

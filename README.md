@@ -19,8 +19,8 @@ A library crate that Praxis (the AI Gateway proxy) links to read admission flags
 
 **Key responsibilities:**
 - Read admission flags per (identity, resource) pair from Redis
-- Apply most-specific-wins precedence: user > group > organization > tenant
-- Return `allow`, `over`, or `deny` to Praxis for enforcement
+- Fold every identity level's flag (user, groups, organization, tenant) most restrictively: `deny` beats `over` beats `allow`
+- Return the folded admission state to Praxis for enforcement
 
 ## REST API
 
@@ -68,6 +68,21 @@ All management endpoints require the `X-Tenant` header.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/api/v1/events` | Ingest CloudEvent usage events |
+
+## Metrics
+
+The service exposes Prometheus metrics on `GET /metrics` (no tenant scope — scraped directly, never proxied through Praxis).
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `metering_cloudevents_ingested_total` | counter | `tenant`, `result` | CloudEvents processed by the ingest endpoint. `result` is `accepted` (settled at least one charge), `replayed` (a redelivery — nothing settled), `unmetered` (no policy matched; the event meters at 0 BU), or `error` |
+| `metering_cloudevents_ingest_duration_seconds` | histogram | — | End-to-end ingest duration: resolution, settlement, balance decrements, flag writes |
+| `metering_usage_event_lag_seconds` | histogram | `tenant` | Delay between an event's `time` and its ingest — the width of the accepted overshoot window. Buckets span seconds to days |
+| `metering_flag_recompute_duration_seconds` | histogram | — | Duration of the admission-flag fold and publish after an accounting pass |
+| `metering_budget_balance` | gauge | `tenant`, `budget` | Current BU balance per budget as of its last write (ingest decrement or renewal refill); negative is overage. Stale between writes by design — the reconcile loop refreshes it |
+| `metering_budget_overage` | gauge | `tenant`, `budget` | Current BU overage (spend past the opening balance) per budget, for direct alert thresholds |
+
+Alerting is handled by the operator's existing Prometheus/Alertmanager infrastructure; recommended starting points are budget overage growth and sustained event lag.
 
 ## Running
 

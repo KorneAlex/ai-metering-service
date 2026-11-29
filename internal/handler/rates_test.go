@@ -22,12 +22,12 @@ type rateStore struct {
 	catalogRates map[string]*api.ResourceCatalogRate
 }
 
-func (s *rateStore) CreateRate(ctx context.Context, tenantID string, rate *api.Rate) (*api.RateResource, error) {
-	return &api.RateResource{Metadata: api.Metadata{ID: "r1"}, Spec: *rate}, nil
+func (s *rateStore) CreateRate(ctx context.Context, tenantID string, rate *api.Rate, actor string) (*api.RateResource, error) {
+	return &api.RateResource{Metadata: api.Metadata{ID: "r1", CreatedBy: actor, UpdatedBy: actor}, Spec: *rate}, nil
 }
 
-func (s *rateStore) UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate) (*api.RateResource, error) {
-	return &api.RateResource{Metadata: api.Metadata{ID: id}, Spec: *rate}, nil
+func (s *rateStore) UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate, actor string) (*api.RateResource, error) {
+	return &api.RateResource{Metadata: api.Metadata{ID: id, UpdatedBy: actor}, Spec: *rate}, nil
 }
 
 func (s *rateStore) GetCatalogRate(ctx context.Context, id string) (*api.ResourceCatalogRate, error) {

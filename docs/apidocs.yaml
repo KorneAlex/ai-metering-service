@@ -1063,6 +1063,16 @@ components:
         updated_at:
           type: string
           format: date-time
+        created_by:
+          type: string
+          description: |
+            The authenticated caller behind the creation — the identity
+            forwarded by the proxy (the X-Forwarded-User header). The
+            audit trail for configuration changes. Empty when no proxy
+            identity was present.
+        updated_by:
+          type: string
+          description: The caller behind the most recent update; created_by survives updates.
 
     RateResource:
       type: object

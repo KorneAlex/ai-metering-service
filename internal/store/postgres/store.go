@@ -67,18 +67,18 @@ func (s *PGStore) GetRate(ctx context.Context, tenantID, id string) (*api.RateRe
 	return scanRateResource(row)
 }
 
-func (s *PGStore) CreateRate(ctx context.Context, tenantID string, rate *api.Rate) (*api.RateResource, error) {
+func (s *PGStore) CreateRate(ctx context.Context, tenantID string, rate *api.Rate, actor string) (*api.RateResource, error) {
 	items, err := json.Marshal(rate.Items)
 	if err != nil {
 		return nil, err
 	}
 	res := &api.RateResource{Spec: *rate}
 	err = s.db.QueryRowContext(ctx,
-		`INSERT INTO rates (tenant_id, name, items)
-		 VALUES ($1, $2, $3)
-		 RETURNING id, created_at, updated_at`,
-		tenantID, rate.Name, items,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt)
+		`INSERT INTO rates (tenant_id, name, items, created_by, updated_by)
+		 VALUES ($1, $2, $3, $4, $4)
+		 RETURNING id, created_at, updated_at, created_by, updated_by`,
+		tenantID, rate.Name, items, actor,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -86,18 +86,18 @@ func (s *PGStore) CreateRate(ctx context.Context, tenantID string, rate *api.Rat
 	return res, nil
 }
 
-func (s *PGStore) UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate) (*api.RateResource, error) {
+func (s *PGStore) UpdateRate(ctx context.Context, tenantID, id string, rate *api.Rate, actor string) (*api.RateResource, error) {
 	items, err := json.Marshal(rate.Items)
 	if err != nil {
 		return nil, err
 	}
 	res := &api.RateResource{Spec: *rate}
 	err = s.db.QueryRowContext(ctx,
-		`UPDATE rates SET name = $1, items = $2, updated_at = now()
-		 WHERE tenant_id = $3 AND id = $4
-		 RETURNING id, created_at, updated_at`,
-		rate.Name, items, tenantID, id,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt)
+		`UPDATE rates SET name = $1, items = $2, updated_by = $3, updated_at = now()
+		 WHERE tenant_id = $4 AND id = $5
+		 RETURNING id, created_at, updated_at, created_by, updated_by`,
+		rate.Name, items, actor, tenantID, id,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -295,6 +295,7 @@ func (s *PGStore) ListAllBudgets(ctx context.Context, pg store.Pagination) (*api
 func (s *PGStore) CreateBudget(ctx context.Context,
 	tenantID string,
 	budget *api.Budget,
+	actor string,
 	callback func(res *api.BudgetResource) error) (*api.BudgetResource, error) {
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -309,12 +310,12 @@ func (s *PGStore) CreateBudget(ctx context.Context,
 		return nil, err
 	}
 	err = tx.QueryRowContext(ctx,
-		`INSERT INTO budgets (tenant_id, name, "limit", period_start, period_duration, renewal_type, max_carry, next_renewal_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		 RETURNING id, created_at, updated_at`,
+		`INSERT INTO budgets (tenant_id, name, "limit", period_start, period_duration, renewal_type, max_carry, next_renewal_at, created_by, updated_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+		 RETURNING id, created_at, updated_at, created_by, updated_by`,
 		tenantID, budget.Name, budget.Limit, budget.PeriodStart,
-		budget.PeriodDuration, budget.RenewalType, budget.MaxCarry, nextRenewalAt,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt)
+		budget.PeriodDuration, budget.RenewalType, budget.MaxCarry, nextRenewalAt, actor,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -333,6 +334,7 @@ func (s *PGStore) CreateBudget(ctx context.Context,
 func (s *PGStore) UpdateBudget(ctx context.Context, tenantID,
 	id string,
 	budget *api.Budget,
+	actor string,
 	callback func(previousLimit int64, res *api.BudgetResource) error) (*api.BudgetResource, int64, error) {
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -349,15 +351,15 @@ func (s *PGStore) UpdateBudget(ctx context.Context, tenantID,
 	}
 	err = tx.QueryRowContext(ctx,
 		`WITH old AS (
-			SELECT "limit" FROM budgets WHERE tenant_id = $8 AND id = $9
+			SELECT "limit" FROM budgets WHERE tenant_id = $9 AND id = $10
 		)
 		UPDATE budgets SET name = $1, "limit" = $2, period_start = $3, period_duration = $4,
-		        renewal_type = $5, max_carry = $6, next_renewal_at = $7, updated_at = now()
-		 WHERE tenant_id = $8 AND id = $9
-		 RETURNING id, created_at, updated_at, (SELECT "limit" FROM old)`,
+		        renewal_type = $5, max_carry = $6, next_renewal_at = $7, updated_by = $8, updated_at = now()
+		 WHERE tenant_id = $9 AND id = $10
+		 RETURNING id, created_at, updated_at, created_by, updated_by, (SELECT "limit" FROM old)`,
 		budget.Name, budget.Limit, budget.PeriodStart, budget.PeriodDuration,
-		budget.RenewalType, budget.MaxCarry, nextRenewalAt, tenantID, id,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &previousLimit)
+		budget.RenewalType, budget.MaxCarry, nextRenewalAt, actor, tenantID, id,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy, &previousLimit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -438,7 +440,7 @@ func (s *PGStore) GetBudgetPolicy(ctx context.Context, tenantID, id string) (*ap
 	return scanBudgetPolicyResource(row)
 }
 
-func (s *PGStore) CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error) {
+func (s *PGStore) CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error) {
 	subjects, err := json.Marshal(policy.Subjects)
 	if err != nil {
 		return nil, err
@@ -452,11 +454,11 @@ func (s *PGStore) CreateBudgetPolicy(ctx context.Context, tenantID string, polic
 	}
 	res := &api.BudgetPolicyResource{Spec: *policy}
 	err = s.db.QueryRowContext(ctx,
-		`INSERT INTO budget_policies (tenant_id, budget_ref, rate_ref, subjects, overage, deduct_overage)
-		 VALUES ($1, $2, $3, $4, $5, $6)
-		 RETURNING id, created_at, updated_at`,
-		tenantID, policy.BudgetRef, policy.RateRef, subjects, overage, policy.DeductOverage,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt)
+		`INSERT INTO budget_policies (tenant_id, budget_ref, rate_ref, subjects, overage, deduct_overage, created_by, updated_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+		 RETURNING id, created_at, updated_at, created_by, updated_by`,
+		tenantID, policy.BudgetRef, policy.RateRef, subjects, overage, policy.DeductOverage, actor,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +466,7 @@ func (s *PGStore) CreateBudgetPolicy(ctx context.Context, tenantID string, polic
 	return res, nil
 }
 
-func (s *PGStore) UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error) {
+func (s *PGStore) UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error) {
 	subjects, err := json.Marshal(policy.Subjects)
 	if err != nil {
 		return nil, err
@@ -479,12 +481,12 @@ func (s *PGStore) UpdateBudgetPolicy(ctx context.Context, tenantID, id string, p
 	res := &api.BudgetPolicyResource{Spec: *policy}
 	err = s.db.QueryRowContext(ctx,
 		`UPDATE budget_policies SET budget_ref = $1, rate_ref = $2, subjects = $3,
-		        overage = $4, deduct_overage = $5, updated_at = now()
-		 WHERE tenant_id = $6 AND id = $7
-		 RETURNING id, created_at, updated_at`,
+		        overage = $4, deduct_overage = $5, updated_by = $6, updated_at = now()
+		 WHERE tenant_id = $7 AND id = $8
+		 RETURNING id, created_at, updated_at, created_by, updated_by`,
 		policy.BudgetRef, policy.RateRef, subjects, overage,
-		policy.DeductOverage, tenantID, id,
-	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt)
+		policy.DeductOverage, actor, tenantID, id,
+	).Scan(&res.Metadata.ID, &res.Metadata.CreatedAt, &res.Metadata.UpdatedAt, &res.Metadata.CreatedBy, &res.Metadata.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}

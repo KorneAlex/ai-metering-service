@@ -11,6 +11,8 @@ CREATE TABLE rates (
     tenant_id   TEXT NOT NULL,
     name        TEXT NOT NULL,
     items       JSONB NOT NULL DEFAULT '[]',
+    created_by  TEXT NOT NULL DEFAULT '',
+    updated_by  TEXT NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, name)
@@ -46,6 +48,8 @@ CREATE TABLE budget_policies (
     subjects        JSONB NOT NULL DEFAULT '[]',
     overage         JSONB,
     deduct_overage  BOOLEAN NOT NULL DEFAULT false,
+    created_by      TEXT NOT NULL DEFAULT '',
+    updated_by      TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -35,13 +35,13 @@ func (s *policyStore) FindPoliciesForBudget(ctx context.Context, tenantID, budge
 	return s.byBudget[budgetID], nil
 }
 
-func (s *policyStore) CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error) {
+func (s *policyStore) CreateBudgetPolicy(ctx context.Context, tenantID string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error) {
 	s.nextID++
-	return &api.BudgetPolicyResource{Metadata: api.Metadata{ID: fmt.Sprintf("p%d", s.nextID)}, Spec: *policy}, nil
+	return &api.BudgetPolicyResource{Metadata: api.Metadata{ID: fmt.Sprintf("p%d", s.nextID), CreatedBy: actor, UpdatedBy: actor}, Spec: *policy}, nil
 }
 
-func (s *policyStore) UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy) (*api.BudgetPolicyResource, error) {
-	return &api.BudgetPolicyResource{Metadata: api.Metadata{ID: id}, Spec: *policy}, nil
+func (s *policyStore) UpdateBudgetPolicy(ctx context.Context, tenantID, id string, policy *api.BudgetPolicy, actor string) (*api.BudgetPolicyResource, error) {
+	return &api.BudgetPolicyResource{Metadata: api.Metadata{ID: id, UpdatedBy: actor}, Spec: *policy}, nil
 }
 
 func submitPolicy(t *testing.T, ps *policyStore, method, path string, policy api.BudgetPolicy) int {

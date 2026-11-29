@@ -4,11 +4,13 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/accounting"
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
+	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 )
 
@@ -42,6 +44,21 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 	}
 
 	tenantID := getTenantID(c)
+
+	// Observability: outcome counter and duration for every event that
+	// passes validation, plus the event-time lag — the width of the
+	// accepted overshoot window. The result label flips on the outcome
+	// paths below; "error" is the default so a failure between checks
+	// still counts.
+	start := time.Now()
+	result := "error"
+	defer func() {
+		metrics.EventsIngested.WithLabelValues(tenantID, result).Inc()
+		metrics.IngestDuration.Observe(time.Since(start).Seconds())
+	}()
+	if !event.Time.IsZero() {
+		metrics.EventLag.WithLabelValues(tenantID).Observe(time.Since(event.Time).Seconds())
+	}
 
 	// CloudEvent tenant binding: the tenant is derived from the authenticated
 	// caller (the X-Tenant header today, the ServiceAccount in-cluster later),
@@ -167,6 +184,13 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 			log.Printf("overage for event %s budget %s: %d", event.ID, ref, remaining)
 		}
 	}
+
+	// Observability: the flag recompute — the fold below plus the
+	// publish — timed as one region, per the ADR's flag recompute latency.
+	recomputeStart := time.Now()
+	defer func() {
+		metrics.FlagRecomputeDuration.Observe(time.Since(recomputeStart).Seconds())
+	}()
 
 	// Pass 2 — fold: one admission state per key, most restrictive across
 	// every resolved charge that carries it (deny > over > allow). The fold

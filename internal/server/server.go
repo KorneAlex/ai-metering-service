@@ -6,6 +6,7 @@ import (
 	"github.com/opendatahub-io/ai-metering-service/internal/config"
 	"github.com/opendatahub-io/ai-metering-service/internal/handler"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type Server struct {
@@ -18,6 +19,8 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, renewer *balance.
 	r := gin.Default()
 
 	r.GET("/health", handler.NewHealthHandler(renewer).Health)
+	// Scraped by Prometheus, not proxied through Praxis: no tenant scope.
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	v1 := r.Group("/api/v1", handler.RequireTenant())
 

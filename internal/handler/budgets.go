@@ -52,7 +52,7 @@ func (h *BudgetsHandler) Create(c *gin.Context) {
 		return
 	}
 	tenantID := getTenantID(c)
-	res, err := h.store.CreateBudget(c.Request.Context(), tenantID, &budget,
+	res, err := h.store.CreateBudget(c.Request.Context(), tenantID, &budget, getActor(c),
 		func(res *api.BudgetResource) error {
 			balanceKey := admission.BuildBalanceKey(tenantID, res.Metadata.ID)
 			return h.kvStore.SetKey(c.Request.Context(), tenantID, balanceKey, strconv.FormatInt(res.Spec.Limit, 10))
@@ -76,7 +76,7 @@ func (h *BudgetsHandler) Update(c *gin.Context) {
 		return
 	}
 	tenantID := getTenantID(c)
-	res, _, err := h.store.UpdateBudget(c.Request.Context(), tenantID, c.Param("id"), &budget,
+	res, _, err := h.store.UpdateBudget(c.Request.Context(), tenantID, c.Param("id"), &budget, getActor(c),
 		func(_ int64, res *api.BudgetResource) error {
 			// A limit change raises (or lowers) the ceiling going forward;
 			// it does not reset the counter. Re-derive balance and flags

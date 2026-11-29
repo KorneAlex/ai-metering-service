@@ -48,7 +48,7 @@ func (h *BudgetPoliciesHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
-	res, err := h.store.CreateBudgetPolicy(c.Request.Context(), tenantID, &policy)
+	res, err := h.store.CreateBudgetPolicy(c.Request.Context(), tenantID, &policy, getActor(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotCreateBudgetPolicy, "failed to create budget policy"))
 		return
@@ -67,7 +67,7 @@ func (h *BudgetPoliciesHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
-	res, err := h.store.UpdateBudgetPolicy(c.Request.Context(), tenantID, c.Param("id"), &policy)
+	res, err := h.store.UpdateBudgetPolicy(c.Request.Context(), tenantID, c.Param("id"), &policy, getActor(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotUpdateBudgetPolicy, "failed to update budget policy"))
 		return

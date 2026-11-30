@@ -580,6 +580,21 @@ func TestEvents_Ingest100(t *testing.T) {
 	requireStatus(t, resp, http.StatusBadRequest)
 	resp.Body.Close()
 
+	// --- A flat query over an empty window returns zero rows, not SQL's
+	// one-row aggregate artifact with NULL sums (which the scanner cannot
+	// decode). Same shape as the grouped queries: data null, total 0.
+	resp = doRequest(t, "GET", "/api/v1/usage?range=custom&from=2026-01-01&to=2026-01-02&percentiles=p50,p95", nil)
+	requireStatus(t, resp, http.StatusOK)
+	var emptyResult map[string]any
+	json.Unmarshal(readBody(t, resp), &emptyResult)
+	if emptyResult["data"] != nil {
+		t.Errorf("empty flat window: data = %v, want null", emptyResult["data"])
+	}
+	if got := int64(emptyResult["total"].(float64)); got != 0 {
+		t.Errorf("empty flat window: total = %d, want 0", got)
+	}
+	resp.Body.Close()
+
 	// --- Query: filtered by budget — flat totals for that budget's charges.
 	t.Run("filter_budget_30d", func(t *testing.T) {
 		resp := doRequest(t, "GET", "/api/v1/usage?range=30d&budget="+budgetID, nil)

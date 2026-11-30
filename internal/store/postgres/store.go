@@ -865,7 +865,36 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 	return settled, rows.Err()
 }
 
-func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.UsageQuery) (*api.UsageResult, error) {
+// percentileCol is one requested percentile of the per-request bu_cost
+// distribution: its response name and its quantile.
+type percentileCol struct {
+	name string
+	q    float64
+}
+
+// usageQueryPlan is the derived form of a usage query: the resolved time
+// window, the bucketing, the join shape, and the requested percentiles.
+// The SQL builder and the row scanner both consume the plan, so the select
+// list and the scan order can never disagree.
+type usageQueryPlan struct {
+	from           time.Time
+	to             time.Time
+	granularity    string
+	bucketExpr     string // empty for total granularity
+	byCharge       bool
+	percentileCols []percentileCol
+	groupBy        []string
+	orderBy        string
+	direction      string
+	limit          int
+	offset         int
+}
+
+// buildUsageQueryPlan resolves the query's time range, granularity, join
+// shape, and percentiles. The percentile names are handler-validated
+// against api.PercentileQuantiles and re-checked here (they become quoted
+// identifiers in the SQL).
+func buildUsageQueryPlan(query *api.UsageQuery) (*usageQueryPlan, error) {
 	from, to, err := resolveTimeRange(query)
 	if err != nil {
 		return nil, err
@@ -875,7 +904,6 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 	if granularity == "" {
 		granularity = "total"
 	}
-
 	var bucketExpr string
 	if granularity != "total" {
 		bucketExpr = fmt.Sprintf(`date_trunc('%s', "timestamp")`, granularity)
@@ -898,54 +926,79 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 			budgetDim = true
 		}
 	}
-	byCharge := budgetDim || query.Budget != ""
 
-	// Percentiles of the per-request bu_cost distribution, as ordered-set
-	// aggregates composing with the GROUP BY: each bucket/group gets its
-	// own, and the flat query gets one over the whole window. The names
-	// are validated against api.PercentileQuantiles by the handler and
-	// re-checked here (they become quoted identifiers in the SQL).
-	type pctCol struct {
-		name string
-		q    float64
-	}
-	var percentileCols []pctCol
+	var percentileCols []percentileCol
 	if query.Percentiles != "" {
 		for _, name := range strings.Split(query.Percentiles, ",") {
 			q, ok := api.PercentileQuantiles[name]
 			if !ok {
 				return nil, fmt.Errorf("invalid percentile %q", name)
 			}
-			percentileCols = append(percentileCols, pctCol{name: name, q: q})
+			percentileCols = append(percentileCols, percentileCol{name: name, q: q})
 		}
 	}
 
-	var innerSelect []string
-	if bucketExpr != "" {
-		innerSelect = append(innerSelect, bucketExpr+" AS bucket")
-	}
-	for _, dim := range query.GroupBy {
-		innerSelect = append(innerSelect, dimensionExpr(dim)+" AS \""+dim+"\"")
-	}
-	innerSelect = append(innerSelect, "u.usage")
-	if byCharge {
-		innerSelect = append(innerSelect, "COALESCE(c.bu_cost, 0) AS bu_cost")
-	} else {
-		innerSelect = append(innerSelect, "COALESCE(c.cost, 0) AS bu_cost")
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 100
 	}
 
-	var outerSelect []string
-	var outerGroup []string
-	if bucketExpr != "" {
-		outerSelect = append(outerSelect, "bucket")
-		outerGroup = append(outerGroup, "bucket")
+	return &usageQueryPlan{
+		from:           from,
+		to:             to,
+		granularity:    granularity,
+		bucketExpr:     bucketExpr,
+		byCharge:       budgetDim || query.Budget != "",
+		percentileCols: percentileCols,
+		groupBy:        query.GroupBy,
+		orderBy:        query.OrderBy,
+		direction:      query.Direction,
+		limit:          limit,
+		offset:         query.Offset,
+	}, nil
+}
+
+// innerSelect builds the per-event (or per-charge) projection: the bucket,
+// the group dimensions, the usage map, and the per-row cost the outer
+// aggregation consumes.
+func (p *usageQueryPlan) innerSelect() []string {
+	inner := make([]string, 0, len(p.groupBy)+3)
+	if p.bucketExpr != "" {
+		inner = append(inner, p.bucketExpr+" AS bucket")
 	}
-	for _, dim := range query.GroupBy {
-		quoted := `"` + dim + `"`
-		outerSelect = append(outerSelect, quoted)
-		outerGroup = append(outerGroup, quoted)
+	for _, dim := range p.groupBy {
+		inner = append(inner, dimensionExpr(dim)+` AS "`+dim+`"`)
 	}
-	outerSelect = append(outerSelect,
+	inner = append(inner, "u.usage")
+	if p.byCharge {
+		inner = append(inner, "COALESCE(c.bu_cost, 0) AS bu_cost")
+	} else {
+		inner = append(inner, "COALESCE(c.cost, 0) AS bu_cost")
+	}
+	return inner
+}
+
+// outerGroup is the aggregation key: the bucket when a granularity is
+// active, then the group dimensions.
+func (p *usageQueryPlan) outerGroup() []string {
+	group := make([]string, 0, len(p.groupBy)+1)
+	if p.bucketExpr != "" {
+		group = append(group, "bucket")
+	}
+	for _, dim := range p.groupBy {
+		group = append(group, `"`+dim+`"`)
+	}
+	return group
+}
+
+// outerSelect builds the aggregate projection: the group keys, the
+// metrics, the untruncated group count, and the requested percentiles —
+// ordered-set aggregates composing with the GROUP BY, so each bucket or
+// group gets its own distribution and the flat query gets one over the
+// whole window.
+func (p *usageQueryPlan) outerSelect() []string {
+	selects := append([]string{}, p.outerGroup()...)
+	selects = append(selects,
 		"count(*) AS requests",
 		"jsonb_sum_agg(usage) AS usage_agg",
 		"sum(bu_cost) AS bu_cost",
@@ -956,118 +1009,108 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 		// can detect truncation: len(data) < total.
 		"COUNT(*) OVER () AS total_groups",
 	)
-	for _, pc := range percentileCols {
-		outerSelect = append(outerSelect,
+	for _, pc := range p.percentileCols {
+		selects = append(selects,
 			fmt.Sprintf("percentile_cont(%v) WITHIN GROUP (ORDER BY bu_cost) AS %q", pc.q, pc.name))
 	}
+	return selects
+}
 
-	where := []string{"tenant_id = $1", `"timestamp" >= $2`, `"timestamp" <= $3`}
-	args := []any{tenantID, from, to}
-	argN := 4
-
-	if query.User != "" {
-		where = append(where, fmt.Sprintf("identity->>'user' = $%d", argN))
-		args = append(args, query.User)
-		argN++
+// fromClause picks the join shape: charges pre-aggregated per event (one
+// row per event) unless the budget dimension or filter is active, in which
+// case rows become (event x charge).
+func (p *usageQueryPlan) fromClause() string {
+	if p.byCharge {
+		return " FROM usage u LEFT JOIN usage_charges c ON c.usage_id = u.id"
 	}
-	if query.Group != "" {
-		where = append(where, fmt.Sprintf("identity->'groups' ? $%d", argN))
-		args = append(args, query.Group)
-		argN++
-	}
-	if query.Org != "" {
-		where = append(where, fmt.Sprintf("identity->>'organization' = $%d", argN))
-		args = append(args, query.Org)
-		argN++
-	}
-	if query.Model != "" {
-		where = append(where, fmt.Sprintf("resource->>'model' = $%d", argN))
-		args = append(args, query.Model)
-		argN++
-	}
-	if query.Provider != "" {
-		where = append(where, fmt.Sprintf("resource->>'provider' = $%d", argN))
-		args = append(args, query.Provider)
-		argN++
-	}
-	if query.Budget != "" {
-		where = append(where, fmt.Sprintf("c.budget_ref = $%d", argN))
-		args = append(args, query.Budget)
-		argN++
-	}
-
-	fromClause := " FROM usage u" +
+	return " FROM usage u" +
 		" LEFT JOIN (SELECT usage_id, sum(bu_cost) AS cost FROM usage_charges GROUP BY usage_id) c" +
 		" ON c.usage_id = u.id"
-	if byCharge {
-		fromClause = " FROM usage u LEFT JOIN usage_charges c ON c.usage_id = u.id"
-	}
+}
 
-	q := "SELECT " + strings.Join(outerSelect, ", ") +
-		" FROM (SELECT " + strings.Join(innerSelect, ", ") +
-		fromClause +
-		" WHERE " + strings.Join(where, " AND ") +
-		") per_event"
-	if len(outerGroup) > 0 {
-		q += " GROUP BY " + strings.Join(outerGroup, ", ")
-		// Default ordering is the group keys (deterministic pagination).
-		// order_by sorts by an aggregate metric — the top-N leaderboard —
-		// with the group keys as the tiebreaker so pages stay stable. With
-		// a time granularity the bucket leads: the series stays
-		// chronological (oldest to newest) and the metric ranks the groups
-		// within each bucket, so charting code can consume rows in
-		// arrival order. The value is handler-validated against an
-		// allowlist (bu_cost, requests) before it reaches SQL.
-		orderBy := strings.Join(outerGroup, ", ")
-		if query.OrderBy != "" {
-			direction := "DESC"
-			if query.Direction == "asc" {
-				direction = "ASC"
-			}
-			metric := query.OrderBy + " " + direction
-			if bucketExpr != "" {
-				// outerGroup[0] is the bucket; keep it first.
-				dims := strings.Join(outerGroup[1:], ", ")
-				if dims != "" {
-					orderBy = "bucket, " + metric + ", " + dims
-				} else {
-					orderBy = "bucket, " + metric
-				}
-			} else {
-				orderBy = metric + ", " + orderBy
-			}
+// usageFilters builds the WHERE clauses and their bind arguments: the
+// tenant and time window first, then the optional identity, resource, and
+// budget filters in a fixed order.
+func usageFilters(tenantID string, query *api.UsageQuery, p *usageQueryPlan) ([]string, []any) {
+	where := []string{"tenant_id = $1", `"timestamp" >= $2`, `"timestamp" <= $3`}
+	args := []any{tenantID, p.from, p.to}
+	argN := 4
+
+	add := func(predicate string, value string) {
+		where = append(where, fmt.Sprintf(predicate, argN))
+		args = append(args, value)
+		argN++
+	}
+	if query.User != "" {
+		add("identity->>'user' = $%d", query.User)
+	}
+	if query.Group != "" {
+		add("identity->'groups' ? $%d", query.Group)
+	}
+	if query.Org != "" {
+		add("identity->>'organization' = $%d", query.Org)
+	}
+	if query.Model != "" {
+		add("resource->>'model' = $%d", query.Model)
+	}
+	if query.Provider != "" {
+		add("resource->>'provider' = $%d", query.Provider)
+	}
+	if query.Budget != "" {
+		add("c.budget_ref = $%d", query.Budget)
+	}
+	return where, args
+}
+
+// orderClause builds the ORDER BY. Default ordering is the group keys
+// (deterministic pagination). order_by sorts by an aggregate metric — the
+// top-N leaderboard — with the group keys as the tiebreaker so pages stay
+// stable. With a time granularity the bucket leads: the series stays
+// chronological (oldest to newest) and the metric ranks the groups within
+// each bucket, so charting code can consume rows in arrival order. The
+// value is handler-validated against an allowlist (bu_cost, requests)
+// before it reaches SQL.
+func (p *usageQueryPlan) orderClause() string {
+	outerGroup := p.outerGroup()
+	orderBy := strings.Join(outerGroup, ", ")
+	if p.orderBy != "" {
+		direction := "DESC"
+		if p.direction == "asc" {
+			direction = "ASC"
 		}
-		q += " ORDER BY " + orderBy
+		metric := p.orderBy + " " + direction
+		if p.bucketExpr != "" {
+			// outerGroup[0] is the bucket; keep it first.
+			dims := strings.Join(outerGroup[1:], ", ")
+			if dims != "" {
+				orderBy = "bucket, " + metric + ", " + dims
+			} else {
+				orderBy = "bucket, " + metric
+			}
+		} else {
+			orderBy = metric + ", " + orderBy
+		}
 	}
+	return orderBy
+}
 
-	limit := query.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	q += fmt.Sprintf(" LIMIT %d", limit)
-	if query.Offset > 0 {
-		q += fmt.Sprintf(" OFFSET %d", query.Offset)
-	}
-
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
+// scanUsageBuckets decodes result rows into buckets: the bucket timestamp,
+// the dimension values, the metrics, the untruncated total, and the
+// percentile columns — in the exact order outerSelect emits them.
+func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int64, error) {
 	var data []api.UsageBucket
 	var total int64
 	for rows.Next() {
 		var b api.UsageBucket
 		var usageJSON []byte
-		pctValues := make([]float64, len(percentileCols))
+		pctValues := make([]float64, len(p.percentileCols))
 
 		scanArgs := make([]any, 0)
-		if granularity != "total" {
+		if p.granularity != "total" {
 			var bucket time.Time
 			scanArgs = append(scanArgs, &bucket)
 		}
-		for range query.GroupBy {
+		for range p.groupBy {
 			var dim string
 			scanArgs = append(scanArgs, &dim)
 		}
@@ -1077,38 +1120,80 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 		}
 
 		if err := rows.Scan(scanArgs...); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		if len(percentileCols) > 0 {
-			b.Percentiles = make(map[string]float64, len(percentileCols))
-			for i, pc := range percentileCols {
+		if len(p.percentileCols) > 0 {
+			b.Percentiles = make(map[string]float64, len(p.percentileCols))
+			for i, pc := range p.percentileCols {
 				b.Percentiles[pc.name] = pctValues[i]
 			}
 		}
 
-		if granularity != "total" {
+		if p.granularity != "total" {
 			b.Bucket = scanArgs[0].(*time.Time).Format(time.RFC3339)
 		}
 		b.Dimensions = make(map[string]string)
 		dimOffset := 0
-		if granularity != "total" {
+		if p.granularity != "total" {
 			dimOffset = 1
 		}
-		for i, dim := range query.GroupBy {
+		for i, dim := range p.groupBy {
 			b.Dimensions[dim] = *scanArgs[dimOffset+i].(*string)
 		}
 		if err := json.Unmarshal(usageJSON, &b.Usage); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		data = append(data, b)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return data, total, nil
+}
+
+func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.UsageQuery) (*api.UsageResult, error) {
+	plan, err := buildUsageQueryPlan(query)
+	if err != nil {
+		return nil, err
+	}
+
+	where, args := usageFilters(tenantID, query, plan)
+	q := "SELECT " + strings.Join(plan.outerSelect(), ", ") +
+		" FROM (SELECT " + strings.Join(plan.innerSelect(), ", ") +
+		plan.fromClause() +
+		" WHERE " + strings.Join(where, " AND ") +
+		") per_event"
+	if outerGroup := plan.outerGroup(); len(outerGroup) > 0 {
+		q += " GROUP BY " + strings.Join(outerGroup, ", ")
+		q += " ORDER BY " + plan.orderClause()
+	} else {
+		// Ungrouped aggregates return one row even over an empty window —
+		// SQL's artifact, with NULL sums and NULL percentiles the scanner
+		// cannot decode. HAVING filters that row, so an empty flat query
+		// returns zero rows like the grouped shapes do (data: null,
+		// total: 0). Window functions evaluate after HAVING, so
+		// COUNT(*) OVER () never runs on the filtered row.
+		q += " HAVING count(*) > 0"
+	}
+	q += fmt.Sprintf(" LIMIT %d", plan.limit)
+	if plan.offset > 0 {
+		q += fmt.Sprintf(" OFFSET %d", plan.offset)
+	}
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	data, total, err := scanUsageBuckets(rows, plan)
+	if err != nil {
 		return nil, err
 	}
 
 	return &api.UsageResult{
-		Range:       api.UsageRange{From: from.Format("2006-01-02"), To: to.Format("2006-01-02")},
-		Granularity: granularity,
+		Range:       api.UsageRange{From: plan.from.Format("2006-01-02"), To: plan.to.Format("2006-01-02")},
+		Granularity: plan.granularity,
 		GroupBy:     query.GroupBy,
 		Total:       total,
 		Data:        data,

@@ -44,7 +44,8 @@ func (s *PGStore) ListRates(ctx context.Context, tenantID string, pg store.Pagin
 	}
 	defer rows.Close()
 
-	var items []api.RateResource
+	// Initialized non-nil: an empty listing marshals as [], never null.
+	items := make([]api.RateResource, 0)
 	for rows.Next() {
 		r, err := scanRateResource(rows)
 		if err != nil {
@@ -170,7 +171,8 @@ func (s *PGStore) ListCatalogRates(ctx context.Context, pg store.Pagination, pro
 	}
 	defer rows.Close()
 
-	var items []api.ResourceCatalogRate
+	// Initialized non-nil: an empty listing marshals as [], never null.
+	items := make([]api.ResourceCatalogRate, 0)
 	for rows.Next() {
 		b, err := scanResourceRate(rows)
 		if err != nil {
@@ -230,7 +232,8 @@ func (s *PGStore) ListBudgets(ctx context.Context, tenantID string, pg store.Pag
 	}
 	defer rows.Close()
 
-	var items []api.BudgetResource
+	// Initialized non-nil: an empty listing marshals as [], never null.
+	items := make([]api.BudgetResource, 0)
 	for rows.Next() {
 		b, err := scanBudgetResource(rows)
 		if err != nil {
@@ -276,7 +279,8 @@ func (s *PGStore) ListAllBudgets(ctx context.Context, pg store.Pagination) (*api
 	}
 	defer rows.Close()
 
-	var items []api.BudgetResource
+	// Initialized non-nil: an empty listing marshals as [], never null.
+	items := make([]api.BudgetResource, 0)
 	for rows.Next() {
 		b, err := scanBudgetResource(rows)
 		if err != nil {
@@ -416,7 +420,8 @@ func (s *PGStore) ListBudgetPolicies(ctx context.Context, tenantID string, pg st
 	}
 	defer rows.Close()
 
-	var items []api.BudgetPolicyResource
+	// Initialized non-nil: an empty listing marshals as [], never null.
+	items := make([]api.BudgetPolicyResource, 0)
 	for rows.Next() {
 		p, err := scanBudgetPolicyResource(rows)
 		if err != nil {
@@ -1098,7 +1103,9 @@ func (p *usageQueryPlan) orderClause() string {
 // the dimension values, the metrics, the untruncated total, and the
 // percentile columns — in the exact order outerSelect emits them.
 func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int64, error) {
-	var data []api.UsageBucket
+	// Initialized non-nil: an empty result marshals as [], never null —
+	// the ADR's "data array is always returned".
+	data := make([]api.UsageBucket, 0)
 	var total int64
 	for rows.Next() {
 		var b api.UsageBucket
@@ -1191,10 +1198,15 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 		return nil, err
 	}
 
+	// groupBy nil (flat query) would marshal as null — [] instead.
+	groupBy := query.GroupBy
+	if groupBy == nil {
+		groupBy = []string{}
+	}
 	return &api.UsageResult{
 		Range:       api.UsageRange{From: plan.from.Format("2006-01-02"), To: plan.to.Format("2006-01-02")},
 		Granularity: plan.granularity,
-		GroupBy:     query.GroupBy,
+		GroupBy:     groupBy,
 		Total:       total,
 		Data:        data,
 	}, nil

@@ -178,7 +178,7 @@ func TestRates_CRUD(t *testing.T) {
 	// The forwarded proxy identity is recorded as the mutation's actor —
 	// the audit trail (who changed the config, not just when).
 	doRequestWithActor := func(method, path string, body any, actor string) *http.Response {
-		return doRequestWithHeaders(t, method, path, body, map[string]string{"X-Forwarded-User": actor})
+		return doRequestWithHeaders(t, method, path, body, map[string]string{"X-MaaS-Username": actor})
 	}
 	actorResp := doRequestWithActor("POST", "/api/v1/rates", map[string]any{
 		"name":  "e2e-actor-rate",

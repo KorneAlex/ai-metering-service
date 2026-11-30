@@ -733,7 +733,7 @@ paths:
       description: |
         A self-scoped view of the same aggregation: the caller's identity
         is taken from the forwarded identity header (configurable
-        `userHeader`, default `X-Forwarded-User`) — the same identity
+        `userHeader`, default `X-MaaS-Username`) — the same identity
         recorded in `created_by`. The scope is forced: `user`, `group`,
         and `org` filters are ignored, and those dimensions are rejected
         in `group_by` — this endpoint never exposes other users' usage.
@@ -1116,7 +1116,7 @@ components:
           description: |
             The authenticated caller behind the creation — the identity
             forwarded by the proxy via the configured userHeader
-            (default X-Forwarded-User). The audit trail for
+            (default X-MaaS-Username). The audit trail for
             configuration changes. Empty when no proxy identity was
             present.
         updated_by:

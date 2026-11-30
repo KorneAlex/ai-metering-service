@@ -460,7 +460,7 @@ func TestEvents_Ingest100(t *testing.T) {
 	expectedAlice := int64(eventCount / len(users))
 	t.Run("usage_me_scopes_to_caller", func(t *testing.T) {
 		resp := doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d", nil,
-			map[string]string{"X-Forwarded-User": "alice"})
+			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusOK)
 		var result map[string]any
 		json.Unmarshal(readBody(t, resp), &result)
@@ -476,7 +476,7 @@ func TestEvents_Ingest100(t *testing.T) {
 
 		// The scope is forced: an explicit user filter is ignored.
 		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&user=bob", nil,
-			map[string]string{"X-Forwarded-User": "alice"})
+			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusOK)
 		json.Unmarshal(readBody(t, resp), &result)
 		if got := int64(result["data"].([]any)[0].(map[string]any)["requests"].(float64)); got != expectedAlice {
@@ -485,7 +485,7 @@ func TestEvents_Ingest100(t *testing.T) {
 
 		// Identity dimensions in group_by are rejected.
 		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&group_by=user", nil,
-			map[string]string{"X-Forwarded-User": "alice"})
+			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusBadRequest)
 		resp.Body.Close()
 	})

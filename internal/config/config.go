@@ -22,7 +22,7 @@ type Config struct {
 	// caller's forwarded identity (Praxis proxies the request and
 	// forwards the user MaaS authenticated upstream). It feeds /usage/me
 	// scoping and the created_by/updated_by audit columns. Defaults to
-	// the standard X-Forwarded-User.
+	// X-MaaS-Username, the MaaS forwarded-identity convention.
 	UserHeader string `yaml:"userHeader"`
 }
 
@@ -67,7 +67,7 @@ type RenewalConfig struct {
 func Load(dir string) (*Config, error) {
 	cfg := &Config{
 		Port:       8080,
-		UserHeader: "X-Forwarded-User",
+		UserHeader: "X-MaaS-Username",
 	}
 
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))

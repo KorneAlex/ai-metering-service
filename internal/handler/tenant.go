@@ -31,7 +31,7 @@ func getTenantID(c *gin.Context) string {
 // trusted because the caller is authenticated upstream — the same rule the
 // CloudEvent tenant binding applies. The name is configurable because it is
 // a contract with the proxy deployment (config userHeader; the standard
-// X-Forwarded-User by default). Empty when the proxy forwarded no identity.
+// X-MaaS-Username by default). Empty when the proxy forwarded no identity.
 func ForwardedIdentity(header string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if user := strings.TrimSpace(c.GetHeader(header)); user != "" {

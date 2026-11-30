@@ -26,14 +26,24 @@ func getTenantID(c *gin.Context) string {
 	return c.GetString("tenant_id")
 }
 
-// actorHeader carries the authenticated caller's identity, forwarded by the
-// proxy (Praxis) — the same trust rule as the CloudEvent tenant binding:
-// the header is trusted because the caller is authenticated upstream.
-// Recorded as created_by/updated_by on every mutation.
-const actorHeader = "X-Forwarded-User"
+// ForwardedIdentity injects the authenticated caller's identity, read from
+// the configured header, into the request context as "user". The header is
+// trusted because the caller is authenticated upstream — the same rule the
+// CloudEvent tenant binding applies. The name is configurable because it is
+// a contract with the proxy deployment (config userHeader; the standard
+// X-Forwarded-User by default). Empty when the proxy forwarded no identity.
+func ForwardedIdentity(header string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if user := strings.TrimSpace(c.GetHeader(header)); user != "" {
+			c.Set("user", user)
+		}
+		c.Next()
+	}
+}
 
-// getActor returns the forwarded caller identity; empty when no proxy
-// identity is present (recorded as an empty actor rather than guessing).
+// getActor returns the forwarded caller identity from the context — the
+// same value /usage/me scopes by. Empty when no proxy identity was present
+// (recorded as an empty actor rather than guessing).
 func getActor(c *gin.Context) string {
-	return strings.TrimSpace(c.GetHeader(actorHeader))
+	return c.GetString("user")
 }

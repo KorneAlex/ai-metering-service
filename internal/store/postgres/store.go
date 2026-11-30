@@ -900,6 +900,26 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 	}
 	byCharge := budgetDim || query.Budget != ""
 
+	// Percentiles of the per-request bu_cost distribution, as ordered-set
+	// aggregates composing with the GROUP BY: each bucket/group gets its
+	// own, and the flat query gets one over the whole window. The names
+	// are validated against api.PercentileQuantiles by the handler and
+	// re-checked here (they become quoted identifiers in the SQL).
+	type pctCol struct {
+		name string
+		q    float64
+	}
+	var percentileCols []pctCol
+	if query.Percentiles != "" {
+		for _, name := range strings.Split(query.Percentiles, ",") {
+			q, ok := api.PercentileQuantiles[name]
+			if !ok {
+				return nil, fmt.Errorf("invalid percentile %q", name)
+			}
+			percentileCols = append(percentileCols, pctCol{name: name, q: q})
+		}
+	}
+
 	var innerSelect []string
 	if bucketExpr != "" {
 		innerSelect = append(innerSelect, bucketExpr+" AS bucket")
@@ -936,6 +956,10 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 		// can detect truncation: len(data) < total.
 		"COUNT(*) OVER () AS total_groups",
 	)
+	for _, pc := range percentileCols {
+		outerSelect = append(outerSelect,
+			fmt.Sprintf("percentile_cont(%v) WITHIN GROUP (ORDER BY bu_cost) AS %q", pc.q, pc.name))
+	}
 
 	where := []string{"tenant_id = $1", `"timestamp" >= $2`, `"timestamp" <= $3`}
 	args := []any{tenantID, from, to}
@@ -1036,6 +1060,7 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 	for rows.Next() {
 		var b api.UsageBucket
 		var usageJSON []byte
+		pctValues := make([]float64, len(percentileCols))
 
 		scanArgs := make([]any, 0)
 		if granularity != "total" {
@@ -1047,9 +1072,18 @@ func (s *PGStore) QueryUsage(ctx context.Context, tenantID string, query *api.Us
 			scanArgs = append(scanArgs, &dim)
 		}
 		scanArgs = append(scanArgs, &b.Requests, &usageJSON, &b.BUCost, &total)
+		for i := range pctValues {
+			scanArgs = append(scanArgs, &pctValues[i])
+		}
 
 		if err := rows.Scan(scanArgs...); err != nil {
 			return nil, err
+		}
+		if len(percentileCols) > 0 {
+			b.Percentiles = make(map[string]float64, len(percentileCols))
+			for i, pc := range percentileCols {
+				b.Percentiles[pc.name] = pctValues[i]
+			}
 		}
 
 		if granularity != "total" {

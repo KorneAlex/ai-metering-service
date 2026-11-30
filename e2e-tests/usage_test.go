@@ -454,6 +454,132 @@ func TestEvents_Ingest100(t *testing.T) {
 		t.Logf("daily ordered cells: %d, chronology and per-bucket ranking hold", len(data))
 	})
 
+	// --- Query: /usage/me scopes to the forwarded identity — alice sees
+	// only her own 20 events, and identity dimensions in group_by are
+	// rejected. The same events queried unscoped show all 100.
+	expectedAlice := int64(eventCount / len(users))
+	t.Run("usage_me_scopes_to_caller", func(t *testing.T) {
+		resp := doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d", nil,
+			map[string]string{"X-Forwarded-User": "alice"})
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+
+		data := result["data"].([]any)
+		if len(data) != 1 {
+			t.Fatalf("expected 1 flat row, got %d", len(data))
+		}
+		row := data[0].(map[string]any)
+		if got := int64(row["requests"].(float64)); got != expectedAlice {
+			t.Errorf("/usage/me requests = %d, want %d (only alice's events)", got, expectedAlice)
+		}
+
+		// The scope is forced: an explicit user filter is ignored.
+		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&user=bob", nil,
+			map[string]string{"X-Forwarded-User": "alice"})
+		requireStatus(t, resp, http.StatusOK)
+		json.Unmarshal(readBody(t, resp), &result)
+		if got := int64(result["data"].([]any)[0].(map[string]any)["requests"].(float64)); got != expectedAlice {
+			t.Errorf("/usage/me with user filter = %d, want %d (filter must be ignored)", got, expectedAlice)
+		}
+
+		// Identity dimensions in group_by are rejected.
+		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&group_by=user", nil,
+			map[string]string{"X-Forwarded-User": "alice"})
+		requireStatus(t, resp, http.StatusBadRequest)
+		resp.Body.Close()
+	})
+
+	// --- Query: percentiles of the per-request cost distribution. Every
+	// event's cost is 1443 + 156*i (deterministic fixture), so the flat
+	// window's percentiles are exactly computable.
+	t.Run("percentiles_total_30d", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=30d&percentiles=p50,p95,p99", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result struct {
+			Data []struct {
+				Requests   int64              `json:"requests"`
+				Percentile map[string]float64 `json:"percentiles"`
+			} `json:"data"`
+		}
+		json.Unmarshal(readBody(t, resp), &result)
+
+		if len(result.Data) != 1 {
+			t.Fatalf("expected 1 flat row, got %d", len(result.Data))
+		}
+		row := result.Data[0]
+		if row.Requests != int64(eventCount) {
+			t.Fatalf("flat requests = %d, want %d", row.Requests, eventCount)
+		}
+		// percentile_cont interpolates between order statistics; assert
+		// with tolerance for float8 rounding.
+		expected := map[string]float64{"p50": 9165, "p95": 16114.8, "p99": 16732.56}
+		for name, want := range expected {
+			got, ok := row.Percentile[name]
+			if !ok {
+				t.Fatalf("percentile %s missing: %v", name, row.Percentile)
+			}
+			if diff := got - want; diff < -1 || diff > 1 {
+				t.Errorf("flat %s = %v, want ~%v", name, got, want)
+			}
+		}
+		// Monotone by construction.
+		if !(row.Percentile["p50"] <= row.Percentile["p95"] && row.Percentile["p95"] <= row.Percentile["p99"]) {
+			t.Errorf("percentiles not monotone: %v", row.Percentile)
+		}
+	})
+
+	// --- Query: percentiles per group — each model gets its own
+	// distribution, absent percentiles stay absent.
+	t.Run("percentiles_by_model_30d", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=30d&group_by=model&percentiles=p50,p95", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result struct {
+			Data []struct {
+				Dimensions map[string]string  `json:"dimensions"`
+				Percentile map[string]float64 `json:"percentiles"`
+			} `json:"data"`
+		}
+		json.Unmarshal(readBody(t, resp), &result)
+
+		if len(result.Data) != len(models) {
+			t.Fatalf("expected %d model groups, got %d", len(models), len(result.Data))
+		}
+		for _, row := range result.Data {
+			if row.Percentile["p50"] <= 0 || row.Percentile["p95"] <= row.Percentile["p50"] {
+				t.Errorf("model %s: bad percentiles %v", row.Dimensions["model"], row.Percentile)
+			}
+		}
+	})
+
+	// --- Query: percentiles compose with the budget dimension — the
+	// per-request charges to the single budget.
+	t.Run("percentiles_by_budget_30d", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=30d&group_by=budget&percentiles=p50,p95", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result struct {
+			Data []struct {
+				Percentile map[string]float64 `json:"percentiles"`
+			} `json:"data"`
+		}
+		json.Unmarshal(readBody(t, resp), &result)
+		if len(result.Data) != 1 {
+			t.Fatalf("expected 1 budget group, got %d", len(result.Data))
+		}
+		// Same distribution as the flat window: every event charges only
+		// this budget.
+		got := result.Data[0].Percentile["p50"]
+		if diff := got - 9165; diff < -1 || diff > 1 {
+			t.Errorf("budget p50 = %v, want ~9165", got)
+		}
+	})
+
+	// --- Invalid percentile spellings are rejected (the names are
+	// embedded in SQL).
+	resp = doRequest(t, "GET", "/api/v1/usage?range=30d&percentiles=p50,bogus", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
+
 	// --- Query: filtered by budget — flat totals for that budget's charges.
 	t.Run("filter_budget_30d", func(t *testing.T) {
 		resp := doRequest(t, "GET", "/api/v1/usage?range=30d&budget="+budgetID, nil)

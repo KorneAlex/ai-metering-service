@@ -22,7 +22,9 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, renewer *balance.
 	// Scraped by Prometheus, not proxied through Praxis: no tenant scope.
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
-	v1 := r.Group("/api/v1", handler.RequireTenant())
+	v1 := r.Group("/api/v1",
+		handler.RequireTenant(),
+		handler.ForwardedIdentity(cfg.UserHeader))
 
 	rates := handler.NewRatesHandler(s)
 	v1.GET("/rates", rates.List)

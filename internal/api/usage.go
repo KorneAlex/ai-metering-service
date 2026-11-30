@@ -29,6 +29,7 @@ type UsageQuery struct {
 	Budget      string
 	OrderBy     string
 	Direction   string
+	Percentiles string
 	Limit       int
 	Offset      int
 }
@@ -56,4 +57,23 @@ type UsageBucket struct {
 	Requests   int64             `json:"requests"`
 	Usage      map[string]int64  `json:"usage"`
 	BUCost     int64             `json:"bu_cost"`
+	// Percentiles of the per-request bu_cost distribution within this
+	// bucket/group ({"p50": 20, "p95": 120}), present only when the query
+	// asked for them. Computed from the same per-request values the
+	// bucket's totals aggregate — with group_by=budget, the per-request
+	// charge to that budget. Small buckets make noisy percentiles: a p95
+	// over a handful of requests is an order statistic in a percentile
+	// costume, not a distribution.
+	Percentiles map[string]float64 `json:"percentiles,omitempty"`
+}
+
+// PercentileQuantiles is the closed set of percentile spellings the usage
+// query accepts, mapped to their quantiles. The names are embedded in the
+// store's SQL (as quoted identifiers), so anything not in this map is a
+// rejection, not a query.
+var PercentileQuantiles = map[string]float64{
+	"p50": 0.5,
+	"p90": 0.9,
+	"p95": 0.95,
+	"p99": 0.99,
 }

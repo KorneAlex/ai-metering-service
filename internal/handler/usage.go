@@ -30,6 +30,10 @@ func (h *UsageHandler) Query(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
+	if err := validatePercentiles(query.Percentiles); err != nil {
+		c.JSON(http.StatusBadRequest, err)
+		return
+	}
 	result, err := h.store.QueryUsage(c.Request.Context(), getTenantID(c), query)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, api.NewError(api.ErrCannotQueryUsage, err.Error()))
@@ -55,6 +59,10 @@ func (h *UsageHandler) QueryMe(c *gin.Context) {
 		return
 	}
 	if err := validateOrderBy(query.OrderBy, query.Direction); err != nil {
+		c.JSON(http.StatusBadRequest, err)
+		return
+	}
+	if err := validatePercentiles(query.Percentiles); err != nil {
 		c.JSON(http.StatusBadRequest, err)
 		return
 	}
@@ -89,6 +97,21 @@ func validateGroupBy(groupBy []string) *api.Error {
 		if !groupByDimPattern.MatchString(dim) {
 			return api.NewError(api.ErrInvalidGroupBy,
 				fmt.Sprintf("invalid group_by dimension %q: dimensions must be word characters, dashes or underscores", dim))
+		}
+	}
+	return nil
+}
+
+// validatePercentiles rejects any percentile spelling outside the closed
+// set — the names are embedded in the store's SQL as quoted identifiers.
+func validatePercentiles(spec string) *api.Error {
+	if spec == "" {
+		return nil
+	}
+	for _, name := range strings.Split(spec, ",") {
+		if _, ok := api.PercentileQuantiles[name]; !ok {
+			return api.NewError(api.ErrBadRequest,
+				fmt.Sprintf("invalid percentile %q: must be one of p50, p90, p95, p99", name))
 		}
 	}
 	return nil
@@ -143,6 +166,7 @@ func buildUsageQuery(c *gin.Context) *api.UsageQuery {
 		Budget:      c.Query("budget"),
 		OrderBy:     c.Query("order_by"),
 		Direction:   c.Query("direction"),
+		Percentiles: c.Query("percentiles"),
 		Limit:       pg.Limit,
 		Offset:      pg.Offset,
 	}

@@ -673,6 +673,21 @@ paths:
             type: string
             enum: [asc, desc]
           description: Sort direction for `order_by`; default `desc`. Requires `order_by`.
+        - name: percentiles
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Comma-separated percentiles of the per-request `bu_cost`
+            distribution to include in each bucket/group, from the closed
+            set `p50`, `p90`, `p95`, `p99` (e.g. `percentiles=p50,p95`).
+            Composes with `group_by` and `granularity` — each bucket or
+            group gets its own distribution; the flat query returns one
+            over the whole window. With `group_by=budget` the distribution
+            is of per-request charges to that budget. Small buckets make
+            noisy percentiles: a p95 over a handful of requests is an
+            order statistic, not a distribution.
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -717,11 +732,14 @@ paths:
       summary: Query the caller's own usage
       description: |
         A self-scoped view of the same aggregation: the caller's identity
-        is taken from the request, so no `user`/`group`/`org` filters
-        apply and those dimensions are not allowed in `group_by` — this
-        endpoint never exposes other users' usage. Accepts the same
-        `range`, `from`, `to`, `group_by`, `granularity`, `model`,
-        `provider`, `limit` and `offset` parameters as the main usage
+        is taken from the forwarded identity header (configurable
+        `userHeader`, default `X-Forwarded-User`) — the same identity
+        recorded in `created_by`. The scope is forced: `user`, `group`,
+        and `org` filters are ignored, and those dimensions are rejected
+        in `group_by` — this endpoint never exposes other users' usage.
+        Accepts the same `range`, `from`, `to`, `group_by`,
+        `granularity`, `model`, `provider`, `budget`, `order_by`,
+        `percentiles`, `limit` and `offset` parameters as the main usage
         query.
       operationId: queryMyUsage
       parameters:
@@ -798,6 +816,36 @@ paths:
             type: string
             enum: [asc, desc]
           description: Sort direction for `order_by`; default `desc`. Requires `order_by`.
+        - name: percentiles
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Comma-separated percentiles of the per-request `bu_cost`
+            distribution to include in each bucket/group, from the closed
+            set `p50`, `p90`, `p95`, `p99` (e.g. `percentiles=p50,p95`).
+            Composes with `group_by` and `granularity` — each bucket or
+            group gets its own distribution; the flat query returns one
+            over the whole window. With `group_by=budget` the distribution
+            is of per-request charges to that budget. Small buckets make
+            noisy percentiles: a p95 over a handful of requests is an
+            order statistic, not a distribution.
+        - name: percentiles
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Comma-separated percentiles of the per-request `bu_cost`
+            distribution to include in each bucket/group, from the closed
+            set `p50`, `p90`, `p95`, `p99` (e.g. `percentiles=p50,p95`).
+            Composes with `group_by` and `granularity` — each bucket or
+            group gets its own distribution; the flat query returns one
+            over the whole window. With `group_by=budget` the distribution
+            is of per-request charges to that budget. Small buckets make
+            noisy percentiles: a p95 over a handful of requests is an
+            order statistic, not a distribution.
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -1067,9 +1115,10 @@ components:
           type: string
           description: |
             The authenticated caller behind the creation — the identity
-            forwarded by the proxy (the X-Forwarded-User header). The
-            audit trail for configuration changes. Empty when no proxy
-            identity was present.
+            forwarded by the proxy via the configured userHeader
+            (default X-Forwarded-User). The audit trail for
+            configuration changes. Empty when no proxy identity was
+            present.
         updated_by:
           type: string
           description: The caller behind the most recent update; created_by survives updates.
@@ -1411,6 +1460,14 @@ components:
           type: integer
           format: int64
           description: Total BU charged in this bucket/group.
+        percentiles:
+          type: object
+          additionalProperties:
+            type: number
+          description: |
+            Percentiles of the per-request bu_cost distribution within this
+            bucket/group (e.g. `{"p50": 20, "p95": 120}`), present only
+            when the query requested them.
 
     CloudEvent:
       type: object

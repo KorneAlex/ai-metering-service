@@ -18,6 +18,12 @@ type Config struct {
 	Redis    RedisConfig    `yaml:"redis"`
 	Renewal  RenewalConfig  `yaml:"renewal"`
 	Catalog  CatalogConfig  `yaml:"catalog"`
+	// UserHeader names the HTTP header carrying the authenticated
+	// caller's forwarded identity (Praxis proxies the request and
+	// forwards the user MaaS authenticated upstream). It feeds /usage/me
+	// scoping and the created_by/updated_by audit columns. Defaults to
+	// the standard X-Forwarded-User.
+	UserHeader string `yaml:"userHeader"`
 }
 
 type CatalogConfig struct {
@@ -60,7 +66,8 @@ type RenewalConfig struct {
 
 func Load(dir string) (*Config, error) {
 	cfg := &Config{
-		Port: 8080,
+		Port:       8080,
+		UserHeader: "X-Forwarded-User",
 	}
 
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))

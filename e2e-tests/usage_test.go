@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -978,4 +979,89 @@ func TestBudgetUtilization(t *testing.T) {
 	resp = doRequest(t, "GET", "/api/v1/budgets/00000000-0000-0000-0000-000000000000/utilization", nil)
 	requireStatus(t, resp, http.StatusNotFound)
 	resp.Body.Close()
+}
+
+// Ingest is machine-to-machine (Praxis emits, possibly via an OTEL
+// Collector that forwards no management headers), so the events route
+// sits outside the tenant-scoped group: an event carries its tenant in
+// the payload and needs no X-Tenant header.
+func TestEventsIngest_NoTenantHeader(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-no-header-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 1}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-no-header-budget", "limit": 1000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	// No X-Tenant header on the ingest call — the payload's tenant stands
+	// alone.
+	body, err := json.Marshal(map[string]any{
+		"specversion": "1.0",
+		"id":          "evt-no-header-1",
+		"source":      "praxis/praxis-pod-e2e-0",
+		"type":        "io.opendatahub.aigateway.usage.v1",
+		"time":        time.Now().UTC().Format(time.RFC3339),
+		"data": map[string]any{
+			"request_id": "evt-no-header-1",
+			"identity":   map[string]any{"user": "alice", "tenant": tenant},
+			"resource":   map[string]string{"model": "e2e-no-header-model"},
+			"usage":      map[string]int64{"input_tokens": 42},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL()+"/api/v1/events", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	raw, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post event without tenant header: %v", err)
+	}
+	defer raw.Body.Close()
+	if raw.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 ingesting without X-Tenant, got %d", raw.StatusCode)
+	}
+
+	// The event landed under the payload tenant: visible through the
+	// tenant-scoped usage query (which does send the header).
+	resp = doRequest(t, "GET", "/api/v1/usage?range=24h&group_by=model", nil)
+	requireStatus(t, resp, http.StatusOK)
+	var result map[string]any
+	json.Unmarshal(readBody(t, resp), &result)
+	found := false
+	for _, row := range result["data"].([]any) {
+		dims := row.(map[string]any)["dimensions"].(map[string]any)
+		if dims["model"] == "e2e-no-header-model" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("event ingested without X-Tenant not visible under its payload tenant: %v", result["data"])
+	}
 }

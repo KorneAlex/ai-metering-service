@@ -91,7 +91,9 @@ func ingestEvent(t *testing.T, fs *fakeStore, kv *fakeKV, event *api.CloudEvent)
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.POST("/events", RequireTenant(), NewEventsHandler(fs, kv).Ingest)
+	// Matches the deployed route: /events is registered outside the
+	// tenant-scoped group — the tenant comes from the payload.
+	router.POST("/events", NewEventsHandler(fs, kv).Ingest)
 
 	body, err := json.Marshal(event)
 	if err != nil {

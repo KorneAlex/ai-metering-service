@@ -88,7 +88,16 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 		return
 	}
 
-	tenantID := getTenantID(c)
+	// Tenant: unlike the management APIs — client-called, scoped by the
+	// authenticated X-Tenant header — ingest is machine-to-machine: Praxis
+	// (the gateway) emits the event, possibly through an OTEL Collector
+	// that forwards no management headers. The tenant is therefore the
+	// payload's identity.tenant (validated non-empty above), and the
+	// events route is registered outside the tenant-scoped group. When
+	// real authentication lands (TokenReview, a Praxis service identity),
+	// revisit: the caller's identity, not the payload, should then bound
+	// which tenants an emitter may write.
+	tenantID := event.Data.Identity.Tenant
 
 	// Observability: outcome counter and duration for every event that
 	// passes validation, plus the event-time lag — the width of the
@@ -103,17 +112,6 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 	}()
 	if !event.Time.IsZero() {
 		metrics.EventLag.WithLabelValues(tenantID).Observe(time.Since(event.Time).Seconds())
-	}
-
-	// CloudEvent tenant binding: the tenant is derived from the authenticated
-	// caller (the X-Tenant header today, the ServiceAccount in-cluster later),
-	// never from the payload. An event whose payload tenant disagrees with the
-	// binding is rejected — otherwise tenant-subject matching would silently
-	// miss (or cross) budgets and admission keys scoped to the wrong tenant.
-	if event.Data.Identity.Tenant != tenantID {
-		log.Printf("tenant mismatch for event %s: payload %q, authenticated %q", event.ID, event.Data.Identity.Tenant, tenantID)
-		c.JSON(http.StatusBadRequest, api.NewError(api.ErrTenantMismatch, "identity.tenant does not match the authenticated tenant"))
-		return
 	}
 
 	charges, err := accounting.ResolveCharges(c.Request.Context(), h.store, tenantID, &event)

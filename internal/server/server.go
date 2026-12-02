@@ -59,8 +59,13 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, renewer *balance.
 		v1.DELETE("/usage", usage.DeleteAll)
 	}
 
+	// Ingest is machine-to-machine — Praxis (the gateway) emits usage
+	// events, possibly via an OTEL Collector that forwards no management
+	// headers — so it sits OUTSIDE the tenant-scoped group: the tenant is
+	// the event payload's identity.tenant, not the X-Tenant header the
+	// management APIs require. See the tenant note in the ingest handler.
 	events := handler.NewEventsHandler(s, kv)
-	v1.POST("/events", events.Ingest)
+	r.POST("/api/v1/events", events.Ingest)
 
 	return &Server{engine: r, cfg: cfg}
 }

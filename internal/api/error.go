@@ -6,7 +6,6 @@ const (
 	ErrInternal                 = "internal"
 	ErrBadRequest               = "bad_request"
 	ErrMissingTenant            = "missing_tenant"
-	ErrTenantMismatch           = "tenant_mismatch"
 	ErrCannotSetBalance         = "cannot_set_balance"
 	ErrCannotSetAdmission       = "cannot_set_admission"
 	ErrCannotListRates          = "cannot_list_rates"

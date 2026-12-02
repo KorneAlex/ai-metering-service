@@ -78,7 +78,7 @@ Read-only global pricing imported from the model catalog (e.g. LiteLLM's `model_
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/v1/events` | Ingest CloudEvent usage events |
+| `POST` | `/api/v1/events` | Ingest CloudEvent usage events — machine-to-machine (gateway-emitted), no `X-Tenant` header: the tenant is the payload's `identity.tenant` |
 
 ## Metrics
 

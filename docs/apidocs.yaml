@@ -871,18 +871,21 @@ paths:
         the usage, persists it to the ledger, decrements balances, and
         recomputes admission flags.
 
-        The tenant is derived from the authenticated caller (the `X-Tenant`
-        header today); `data.identity.tenant` must agree with it or the
-        event is rejected. `data.identity.user` and `data.identity.tenant`
-        are required. Delivery is idempotent on the CloudEvent `id`: a
-        redelivered event never charges twice, and a partially settled
-        event completes its remaining budgets on retry.
+        Unlike the management APIs, ingest is machine-to-machine — called
+        by the gateway (Praxis), possibly via an OTEL Collector that
+        forwards no management headers — so it requires no `X-Tenant`
+        header: the tenant is the payload's `data.identity.tenant`, which
+        is required (as is `data.identity.user`). When service
+        authentication lands, the caller's identity — not the payload —
+        will bound which tenants an emitter may write.
+
+        Delivery is idempotent on the CloudEvent `id`: a redelivered
+        event never charges twice, and a partially settled event completes
+        its remaining budgets on retry.
 
         The event carries facts, never prices — pricing happens here, so
         rate changes apply to the next event without any payload change.
       operationId: ingestEvent
-      parameters:
-        - $ref: "#/components/parameters/Tenant"
       requestBody:
         required: true
         content:
@@ -920,15 +923,12 @@ paths:
           description: Ingested and accounted
         "400":
           description: |
-            Malformed body, unsupported `specversion`, missing required
-            CloudEvent or identity fields, or a payload tenant that
-            disagrees with the authenticated tenant.
+            Malformed body, unsupported `specversion`, or missing required
+            CloudEvent or identity fields.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "403":
-          $ref: "#/components/responses/MissingTenant"
         "500":
           $ref: "#/components/responses/Internal"
 

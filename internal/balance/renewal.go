@@ -305,6 +305,7 @@ func rebuildBalance(ctx context.Context, s store.Store, kv store.KeyStore, budge
 
 	balance := opening - currentSpent
 
+	metrics.SetBudgetPeriod(tenantID, budget.Metadata.ID, budget.Spec.Limit, opening, currentSpent)
 	balanceKey := admission.BuildBalanceKey(tenantID, budget.Metadata.ID)
 	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, balance)
 	if err := kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(balance, 10)); err != nil {
@@ -339,7 +340,9 @@ func (r *Renewer) renew(ctx context.Context, rn *store.BudgetRenewal) error {
 	// and the next accounting pass re-derives the flag from the current
 	// balance — the same class of accepted drift as out-of-order flag
 	// writes.
-	newBalance := NewBalance(budget.Spec, policies, rn.PrevSpent) - rn.CurrentSpent
+	opening := NewBalance(budget.Spec, policies, rn.PrevSpent)
+	newBalance := opening - rn.CurrentSpent
+	metrics.SetBudgetPeriod(tenantID, budget.Metadata.ID, budget.Spec.Limit, opening, rn.CurrentSpent)
 	balanceKey := admission.BuildBalanceKey(tenantID, budget.Metadata.ID)
 	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, newBalance)
 	if err := r.kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(newBalance, 10)); err != nil {

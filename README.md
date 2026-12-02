@@ -31,17 +31,27 @@ All management endpoints require the `X-Tenant` header.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/v1/rates` | List all rates |
-| `GET` | `/api/v1/rates/{id}` | Get a rate by name |
+| `GET` | `/api/v1/rates/{id}` | Get a rate by ID |
 | `POST` | `/api/v1/rates` | Create a rate |
 | `PUT` | `/api/v1/rates/{id}` | Update a rate |
 | `DELETE` | `/api/v1/rates/{id}` | Delete a rate |
+
+### Catalog Rates
+
+Read-only global pricing imported from the model catalog (e.g. LiteLLM's `model_prices_and_context_window.json`); not tenant-scoped.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/v1/catalog-rates` | List catalog rates (filterable by any resource dimension, e.g. `?model=...&provider=...`) |
+| `GET` | `/api/v1/catalog-rates/{id}` | Get a catalog rate by ID |
 
 ### Budgets
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/v1/budgets` | List all budgets |
-| `GET` | `/api/v1/budgets/{id}` | Get a budget by name |
+| `GET` | `/api/v1/budgets/{id}` | Get a budget by ID |
+| `GET` | `/api/v1/budgets/{id}/utilization` | Get a budget's current-period utilization: opening balance, spend, remaining, overage, carry/debt, burn rate, projected exhaustion |
 | `POST` | `/api/v1/budgets` | Create a budget |
 | `PUT` | `/api/v1/budgets/{id}` | Update a budget |
 | `DELETE` | `/api/v1/budgets/{id}` | Delete a budget |
@@ -62,6 +72,7 @@ All management endpoints require the `X-Tenant` header.
 |--------|----------|-------------|
 | `GET` | `/api/v1/usage` | Aggregated usage with flexible grouping and time bucketing (admin) |
 | `GET` | `/api/v1/usage/me` | Self-scoped usage for the authenticated caller |
+| `DELETE` | `/api/v1/usage` | Delete all usage records for the tenant — **debug builds only** (`--debug`), for test cleanup |
 
 ### Events
 
@@ -81,6 +92,12 @@ The service exposes Prometheus metrics on `GET /metrics` (no tenant scope — sc
 | `metering_flag_recompute_duration_seconds` | histogram | — | Duration of the admission-flag fold and publish after an accounting pass |
 | `metering_budget_balance` | gauge | `tenant`, `budget` | Current BU balance per budget as of its last write (ingest decrement or renewal refill); negative is overage. Stale between writes by design — the reconcile loop refreshes it |
 | `metering_budget_overage` | gauge | `tenant`, `budget` | Current BU overage (spend past the opening balance) per budget, for direct alert thresholds |
+| `metering_budget_limit` | gauge | `tenant`, `budget` | Allocated budget limit (BU) per budget. Written where the opening balance is computed: renewal, reconcile, budget updates, and the utilization API |
+| `metering_budget_spent` | gauge | `tenant`, `budget` | Current-period spend (BU) per budget — the budget-used figure, with the same refresh points as `metering_budget_limit` |
+| `metering_budget_remaining` | gauge | `tenant`, `budget` | Remaining budget before the limit (BU), floored at 0 — exact at every balance write (ingest included); the negative part is overage |
+| `metering_budget_utilization_ratio` | gauge | `tenant`, `budget` | Current-period utilization: spent / opening balance (carry- and debt-adjusted), so a fresh budget reads 0; >1 in overage; 0 when the opening balance is not positive |
+| `metering_request_cost_bu` | histogram | `tenant`, `model` | Total BU charged per usage event — the cost-per-request distribution behind the usage API's percentiles. Unmetered events observe 0; full redeliveries are skipped |
+| `metering_spend_bu_total` | counter | `tenant`, `model` | Cumulative BU charged by model — total spend; use `increase()` over a range for period spend |
 
 Alerting is handled by the operator's existing Prometheus/Alertmanager infrastructure; recommended starting points are budget overage growth and sustained event lag.
 

@@ -9,6 +9,7 @@ import (
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/balance"
+	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"github.com/opendatahub-io/ai-metering-service/internal/period"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 	"github.com/opendatahub-io/ai-metering-service/internal/utils"
@@ -160,5 +161,17 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, balance.ComputeUtilization(*budget, policies, window, prevSpent, spent, now))
+	u := balance.ComputeUtilization(*budget, policies, window, prevSpent, spent, now)
+
+	// Refresh the cost-governance gauges with the values just computed:
+	// the utilization read already derives the opening balance and
+	// current-period spend, so a dashboard polling this endpoint keeps
+	// the Prometheus view as fresh as the API view. Metrics as a side
+	// effect of a read is deliberate — the alternative (maintaining
+	// spent at ingest) would need the opening-balance rules on the hot
+	// path.
+	metrics.SetBudgetPeriod(tenantID, budget.Metadata.ID, budget.Spec.Limit, u.Opening, spent)
+	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, u.Remaining)
+
+	c.JSON(http.StatusOK, u)
 }

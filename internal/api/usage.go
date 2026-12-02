@@ -14,6 +14,9 @@ const (
 	RangeYTD    TimeRange = "ytd"
 	RangeCustom TimeRange = "custom"
 )
+const (
+	GranularityTotal = "total"
+)
 
 type UsageQuery struct {
 	Range       TimeRange

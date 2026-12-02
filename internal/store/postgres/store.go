@@ -907,10 +907,10 @@ func buildUsageQueryPlan(query *api.UsageQuery) (*usageQueryPlan, error) {
 
 	granularity := query.Granularity
 	if granularity == "" {
-		granularity = "total"
+		granularity = api.GranularityTotal
 	}
 	var bucketExpr string
-	if granularity != "total" {
+	if granularity != api.GranularityTotal {
 		bucketExpr = fmt.Sprintf(`date_trunc('%s', "timestamp")`, granularity)
 	}
 
@@ -1113,7 +1113,7 @@ func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int
 		pctValues := make([]float64, len(p.percentileCols))
 
 		scanArgs := make([]any, 0)
-		if p.granularity != "total" {
+		if p.granularity != api.GranularityTotal {
 			var bucket time.Time
 			scanArgs = append(scanArgs, &bucket)
 		}
@@ -1136,12 +1136,12 @@ func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int
 			}
 		}
 
-		if p.granularity != "total" {
+		if p.granularity != api.GranularityTotal {
 			b.Bucket = scanArgs[0].(*time.Time).Format(time.RFC3339)
 		}
 		b.Dimensions = make(map[string]string)
 		dimOffset := 0
-		if p.granularity != "total" {
+		if p.granularity != api.GranularityTotal {
 			dimOffset = 1
 		}
 		for i, dim := range p.groupBy {

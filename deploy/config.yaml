@@ -5,3 +5,28 @@ metadata:
 data:
   config.yaml: |
     port: 8080
+
+    # Header carrying the forwarded authenticated identity (Praxis contract):
+    # feeds /usage/me scoping and created_by/updated_by audit columns.
+    userHeader: X-MaaS-Username
+
+    tls:
+      certFile: ""
+      keyFile: ""
+
+    postgres:
+      url: postgres://mdanciu:@localhost:5432/metering?sslmode=disable
+
+    redis:
+      url: redis://default:redis@localhost:6379/0
+
+    renewal:
+      interval: 15s
+      reconcileInterval: 10s
+      batchSize: 100
+
+    catalog:
+      file: ".local/model_prices_and_context_window.json"
+      # 1 BU = 1 nanodollar: the coarsest scale where mainstream per-token USD
+      # prices convert to integers (e.g. $3/M input = 3e-06/token -> 3000 BU)
+      cost_to_bu: 1000000000

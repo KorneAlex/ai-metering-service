@@ -173,8 +173,9 @@ func (h *EventsHandler) settleUsage(ctx context.Context, tenantID string, event 
 			"groups":       event.Data.Identity.Groups,
 			"organization": event.Data.Identity.Organization,
 		},
-		Resource: event.Data.Resource,
-		Usage:    event.Data.Usage,
+		Resource:   event.Data.Resource,
+		Usage:      event.Data.Usage,
+		Attributes: event.Data.Attributes,
 	}
 	usageCharges := make([]api.UsageCharge, len(charges))
 	for i, charge := range charges {

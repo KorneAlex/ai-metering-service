@@ -70,8 +70,8 @@ Read-only global pricing imported from the model catalog (e.g. LiteLLM's `model_
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/usage` | Aggregated usage with flexible grouping and time bucketing (admin) |
-| `GET` | `/api/v1/usage/me` | Self-scoped usage for the authenticated caller |
+| `GET` | `/api/v1/usage` | Aggregated usage with flexible grouping and time bucketing (admin). Event attributes: `group_by=attr:<name>`, repeatable filter `attribute=<name>==<value>` (same key = OR, different keys = AND) |
+| `GET` | `/api/v1/usage/me` | Self-scoped usage for the authenticated caller (attribute grouping/filtering included) |
 | `DELETE` | `/api/v1/usage` | Delete all usage records for the tenant — **debug builds only** (`--debug`), for test cleanup |
 
 ### Events

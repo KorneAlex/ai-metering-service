@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -1064,4 +1065,145 @@ func TestEventsIngest_NoTenantHeader(t *testing.T) {
 	if !found {
 		t.Fatalf("event ingested without X-Tenant not visible under its payload tenant: %v", result["data"])
 	}
+}
+
+// Event attributes are query-only dimensions: they never influence
+// admission or charging, but the usage query can group by them
+// (group_by=attr:<name>) and filter on them (attribute=<name>==<value>,
+// repeatable). Same-key repeats are a disjunction — an event carries one
+// value per attribute — and different keys conjoin.
+func TestUsageAttributes(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-attributes-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-attributes-budget", "limit": 100000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	// Three events: two subscriptions plus one event with no attributes
+	// at all (groups under ""). Charging is uniform — 100 input tokens at
+	// 2 BU each — so any difference in the numbers below is the attribute
+	// dimension, not pricing.
+	ingest := func(id, user string, attributes map[string]string) {
+		data := map[string]any{
+			"request_id": id,
+			"identity":   map[string]any{"user": user, "tenant": tenant},
+			"resource":   map[string]string{"model": "e2e-attributes-model"},
+			"usage":      map[string]int64{"input_tokens": 100},
+		}
+		if attributes != nil {
+			data["attributes"] = attributes
+		}
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data":        data,
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	ingest("evt-attr-1", "alice", map[string]string{"subscription": "gold", "region": "eu"})
+	ingest("evt-attr-2", "bob", map[string]string{"subscription": "silver", "region": "eu"})
+	ingest("evt-attr-3", "carol", nil)
+
+	groups := func(t *testing.T, query string) map[string]int64 {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&"+query, nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+		out := make(map[string]int64)
+		for _, row := range result["data"].([]any) {
+			bucket := row.(map[string]any)
+			dims := bucket["dimensions"].(map[string]any)
+			key := ""
+			for _, v := range dims {
+				if s, ok := v.(string); ok {
+					key = s
+				}
+			}
+			out[key] += int64(bucket["requests"].(float64))
+		}
+		return out
+	}
+
+	// --- group_by=attr:subscription: gold, silver, and the empty group
+	// for the attribute-less event.
+	got := groups(t, "group_by=attr:subscription")
+	want := map[string]int64{"gold": 1, "silver": 1, "": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("group_by=attr:subscription: got %v, want %v", got, want)
+	}
+
+	// --- Single-key filter.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1}) {
+		t.Fatalf("attribute=subscription==gold: got %v", got)
+	}
+
+	// --- Same key repeated: disjunction (IN) — gold OR silver, the
+	// attribute-less event excluded.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=subscription==silver")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1, "silver": 1}) {
+		t.Fatalf("same-key attribute repeats: got %v", got)
+	}
+
+	// --- Different keys: conjunction — subscription=gold AND region=eu.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=region==eu")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1}) {
+		t.Fatalf("cross-key attributes: got %v", got)
+	}
+
+	// --- Conjunction that matches nothing: gold AND silver on one event
+	// is impossible — one value per key — so this is empty, not an error.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=region==us")
+	if len(got) != 0 {
+		t.Fatalf("impossible conjunction: got %v, want empty", got)
+	}
+
+	// --- /usage/me: attribute dims allowed (identity dims are not), and
+	// the filter applies within the caller's own scope.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=24h&group_by=attr:subscription&attribute=subscription==gold", nil,
+		map[string]string{"X-MaaS-Username": "alice"})
+	requireStatus(t, resp, http.StatusOK)
+	var meResult map[string]any
+	json.Unmarshal(readBody(t, resp), &meResult)
+	meData := meResult["data"].([]any)
+	if len(meData) != 1 || meData[0].(map[string]any)["dimensions"].(map[string]any)["attr:subscription"] != "gold" {
+		t.Fatalf("/usage/me attribute group: %v", meData)
+	}
+
+	// --- Malformed filter: rejected, not ignored.
+	resp = doRequest(t, "GET", "/api/v1/usage?range=24h&attribute=subscription", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
+	resp = doRequest(t, "GET", "/api/v1/usage?range=24h&attribute=bad key==gold", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
 }

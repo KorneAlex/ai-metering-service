@@ -21,7 +21,11 @@ func NewUsageHandler(s store.Store) *UsageHandler {
 }
 
 func (h *UsageHandler) Query(c *gin.Context) {
-	query := buildUsageQuery(c)
+	query, qerr := buildUsageQuery(c)
+	if qerr != nil {
+		c.JSON(http.StatusBadRequest, qerr)
+		return
+	}
 	if err := validateGroupBy(query.GroupBy); err != nil {
 		c.JSON(http.StatusBadRequest, err)
 		return
@@ -43,7 +47,11 @@ func (h *UsageHandler) Query(c *gin.Context) {
 }
 
 func (h *UsageHandler) QueryMe(c *gin.Context) {
-	query := buildUsageQuery(c)
+	query, qerr := buildUsageQuery(c)
+	if qerr != nil {
+		c.JSON(http.StatusBadRequest, qerr)
+		return
+	}
 	query.User = c.GetString("user")
 	query.Group = ""
 	query.Org = ""
@@ -87,19 +95,50 @@ func (h *UsageHandler) DeleteAll(c *gin.Context) {
 // groupByDimPattern bounds group_by dimensions to word characters, dashes
 // and underscores: the dimension is embedded in the store's SQL (both as a
 // string literal and as a quoted identifier), so anything else is a
-// rejection, not a query.
+// rejection, not a query. Attribute dimensions carry the attrDimPrefix and
+// their name is held to the same pattern.
 var groupByDimPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// attrDimPrefix namespaces an event-attribute dimension in group_by:
+// group_by=attr:subscription groups by the event's
+// attributes.subscription, where a bare "subscription" keeps meaning
+// resource.subscription. The two maps are different domains — the prefix
+// keeps a name present in both unambiguous.
+const attrDimPrefix = "attr:"
 
 // validateGroupBy rejects dimensions that cannot be safely embedded in the
 // store's SQL. Returns nil when every dimension is well-formed.
 func validateGroupBy(groupBy []string) *api.Error {
 	for _, dim := range groupBy {
-		if !groupByDimPattern.MatchString(dim) {
+		name := strings.TrimPrefix(dim, attrDimPrefix)
+		if !groupByDimPattern.MatchString(name) {
 			return api.NewError(api.ErrInvalidGroupBy,
-				fmt.Sprintf("invalid group_by dimension %q: dimensions must be word characters, dashes or underscores", dim))
+				fmt.Sprintf("invalid group_by dimension %q: dimensions must be word characters, dashes or underscores, optionally prefixed with %q for event attributes", dim, attrDimPrefix))
 		}
 	}
 	return nil
+}
+
+// parseAttributeFilters reads the repeatable attribute query parameter —
+// attribute=subscription==gold — into key -> values. Each entry splits on
+// the FIRST == only (values may contain equals signs); the key must match
+// groupByDimPattern because the store embeds it in SQL, while the value is
+// always a bind parameter. Repeats of the same key collect into one list
+// and become a disjunction; different keys conjoin.
+func parseAttributeFilters(entries []string) (map[string][]string, *api.Error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	attributes := make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		key, value, ok := strings.Cut(entry, "==")
+		if !ok || !groupByDimPattern.MatchString(key) {
+			return nil, api.NewError(api.ErrBadRequest,
+				fmt.Sprintf("invalid attribute filter %q: expected <name>==<value> with a word-character name", entry))
+		}
+		attributes[key] = append(attributes[key], value)
+	}
+	return attributes, nil
 }
 
 // validatePercentiles rejects any percentile spelling outside the closed
@@ -144,12 +183,17 @@ func validateOrderBy(orderBy, direction string) *api.Error {
 	}
 }
 
-func buildUsageQuery(c *gin.Context) *api.UsageQuery {
+func buildUsageQuery(c *gin.Context) (*api.UsageQuery, *api.Error) {
 	pg := utils.ParsePagination(c)
 
 	var groupBy []string
 	if g := c.Query("group_by"); g != "" {
 		groupBy = strings.Split(g, ",")
+	}
+
+	attributes, err := parseAttributeFilters(c.QueryArray("attribute"))
+	if err != nil {
+		return nil, err
 	}
 
 	return &api.UsageQuery{
@@ -164,10 +208,11 @@ func buildUsageQuery(c *gin.Context) *api.UsageQuery {
 		Model:       c.Query("model"),
 		Provider:    c.Query("provider"),
 		Budget:      c.Query("budget"),
+		Attributes:  attributes,
 		OrderBy:     c.Query("order_by"),
 		Direction:   c.Query("direction"),
 		Percentiles: c.Query("percentiles"),
 		Limit:       pg.Limit,
 		Offset:      pg.Offset,
-	}
+	}, nil
 }

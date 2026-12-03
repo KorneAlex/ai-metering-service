@@ -174,16 +174,19 @@ type OverageConfig struct {
 }
 
 // UsageRecord is one row of the usage table: event-level facts, 1:1 with the
-// CloudEvent. Per-charge facts live in UsageCharge.
+// CloudEvent. Per-charge facts live in UsageCharge. Attributes are
+// query-only dimensions (filters, group_by): they never influence admission
+// or charging.
 type UsageRecord struct {
-	ID        int64             `json:"id"`
-	TenantID  string            `json:"tenant_id"`
-	EventID   string            `json:"event_id"`
-	RequestID string            `json:"request_id"`
-	Timestamp time.Time         `json:"timestamp"`
-	Identity  map[string]any    `json:"identity"`
-	Resource  map[string]string `json:"resource"`
-	Usage     map[string]int64  `json:"usage"`
+	ID         int64             `json:"id"`
+	TenantID   string            `json:"tenant_id"`
+	EventID    string            `json:"event_id"`
+	RequestID  string            `json:"request_id"`
+	Timestamp  time.Time         `json:"timestamp"`
+	Identity   map[string]any    `json:"identity"`
+	Resource   map[string]string `json:"resource"`
+	Usage      map[string]int64  `json:"usage"`
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // UsageCharge is one row of the usage_charges table: the budget a usage

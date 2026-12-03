@@ -598,6 +598,13 @@ paths:
             empty string. Dimensions are restricted to word characters,
             dashes and underscores.
 
+            `attr:<name>` groups by an event attribute —
+            `group_by=attr:subscription` groups by the events'
+            `attributes.subscription`. The prefix namespaces attributes
+            away from resource keys: a bare `subscription` keeps meaning
+            `resource.subscription`. Events without the attribute group
+            under the empty string.
+
             `budget` groups by the budgets events were charged to (from
             the per-charge ledger): each group shows the events charged to
             that budget, with `bu_cost` being that budget's charges. An
@@ -652,6 +659,22 @@ paths:
           description: |
             Filter by budget id: the result aggregates the events charged
             to that budget, with bu_cost being the budget's charges.
+        - name: attribute
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Filter by event attribute: `attribute=subscription==gold`.
+            Repeatable. Each entry is `<name>==<value>`, split on the
+            first `==` only (values may contain equals signs); names are
+            restricted to word characters, dashes and underscores.
+
+            An event carries one value per attribute key, so repeats of
+            the SAME name are a disjunction (`subscription==gold` OR
+            `subscription==silver`), while different names conjoin.
+            Attributes never influence admission or charging — they are
+            query dimensions only.
         - name: order_by
           in: query
           required: false
@@ -738,9 +761,9 @@ paths:
         and `org` filters are ignored, and those dimensions are rejected
         in `group_by` — this endpoint never exposes other users' usage.
         Accepts the same `range`, `from`, `to`, `group_by`,
-        `granularity`, `model`, `provider`, `budget`, `order_by`,
-        `percentiles`, `limit` and `offset` parameters as the main usage
-        query.
+        `granularity`, `model`, `provider`, `budget`, `attribute`,
+        `order_by`, `percentiles`, `limit` and `offset` parameters as the
+        main usage query (including `group_by=attr:<name>`).
       operationId: queryMyUsage
       parameters:
         - $ref: "#/components/parameters/Tenant"
@@ -918,6 +941,9 @@ paths:
                       cache_read_tokens: 20
                       cache_write_tokens: 5
                       reasoning_tokens: 30
+                    attributes:
+                      subscription: gold
+                      region: eu
       responses:
         "204":
           description: Ingested and accounted
@@ -1522,7 +1548,7 @@ components:
               description: Organization the user belongs to.
             tenant:
               type: string
-              description: Must match the authenticated tenant, or the event is rejected.
+              description: The event's tenant — the scope all accounting, balances, and admission keys resolve under.
         resource:
           type: object
           additionalProperties:
@@ -1541,3 +1567,14 @@ components:
             `output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
             `reasoning_tokens`) multiplied by the matched rate item's
             costs to compute the BU charge.
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            Arbitrary event attributes (e.g. `subscription`, `region`) —
+            query-only dimensions: filterable via the repeatable
+            `attribute=<name>==<value>` query parameter and groupable via
+            `group_by=attr:<name>`. Never matched against rates, never
+            admission-keyed, never charged: attributes do not influence
+            enforcement in any way.

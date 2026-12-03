@@ -81,12 +81,12 @@ func (h *UtilizationHandler) List(c *gin.Context) {
 // spend within it. No admin role — the caller's forwarded identity is the
 // only authorization basis, exactly like /my/usage.
 //
-// Interim identity scope: the forwarded identity is the user alone, so
-// only user- and tenant-subject policies match — group- and
-// organization-subject budgets are invisible here until the identity
-// contract grows (forwarded groups, or TokenReview). The matching itself
-// is the store's FindPoliciesWithRates — the same subject matching the
-// admission path applies, minus what cannot be known at query time.
+// Identity scope: the full subject space admission matches — user and
+// tenant always; groups when the proxy forwarded them (config
+// groupsHeader, comma-separated); organization when forwarded (config
+// organizationHeader). The matching itself is the store's
+// FindPoliciesWithRates — the same subject matching the admission path
+// applies, minus what cannot be known at query time.
 func (h *UtilizationHandler) Me(c *gin.Context) {
 	tenantID := getTenantID(c)
 	user := getActor(c)
@@ -96,7 +96,13 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 		return
 	}
 
-	policies, err := h.store.FindPoliciesWithRates(c.Request.Context(), tenantID, api.Identity{User: user, Tenant: tenantID})
+	identity := api.Identity{
+		User:         user,
+		Groups:       getGroups(c),
+		Organization: getOrganization(c),
+		Tenant:       tenantID,
+	}
+	policies, err := h.store.FindPoliciesWithRates(c.Request.Context(), tenantID, identity)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to find applicable policies"))
 		return

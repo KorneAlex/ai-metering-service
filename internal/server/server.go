@@ -24,7 +24,7 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, renewer *balance.
 
 	v1 := r.Group("/api/v1",
 		handler.RequireTenant(),
-		handler.ForwardedIdentity(cfg.UserHeader))
+		handler.ForwardedIdentity(cfg.UserHeader, cfg.GroupsHeader, cfg.OrganizationHeader))
 
 	rates := handler.NewRatesHandler(s)
 	v1.GET("/rates", rates.List)

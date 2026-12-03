@@ -947,11 +947,12 @@ paths:
         only authorization basis. Empty items is a real answer — no
         budget governs the caller, so admission reads them as unlimited.
 
-        Interim scope: the forwarded identity is the user alone, so only
-        `user`- and `tenant`-subject policies match; group- and
-        organization-subject budgets are invisible here until the
-        identity contract carries groups/organization. A missing
-        forwarded identity is a 400, never a silent widening.
+        Identity scope: the full subject space admission matches —
+        `user` and `tenant` always; `group` when the proxy forwarded the
+        caller's groups (config `groupsHeader`, a comma-separated list,
+        default `X-MaaS-Group`); `organization` when forwarded (config
+        `organizationHeader`, default `X-MaaS-Organization-ID`). A
+        missing forwarded identity is a 400, never a silent widening.
       operationId: queryMyUtilization
       parameters:
         - $ref: "#/components/parameters/Tenant"

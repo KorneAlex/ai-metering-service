@@ -1248,8 +1248,15 @@ func TestUtilizationCollections(t *testing.T) {
 	budgetIDFor(t, "e2e-uc-alice", "user", "alice", 1000)
 	budgetIDFor(t, "e2e-uc-tenant", "tenant", tenant, 5000)
 	budgetIDFor(t, "e2e-uc-bob", "user", "bob", 500)
+	budgetIDFor(t, "e2e-uc-group", "group", "ml-team", 800)
+	budgetIDFor(t, "e2e-uc-org", "organization", "research", 2000)
 
-	ingest := func(id, user string, tokens int64) {
+	ingest := func(id, user string, tokens int64, groups ...string) {
+		identity := map[string]any{"user": user, "tenant": tenant}
+		if len(groups) > 0 {
+			identity["groups"] = groups
+			identity["organization"] = "research"
+		}
 		event := map[string]any{
 			"specversion": "1.0",
 			"id":          id,
@@ -1258,7 +1265,7 @@ func TestUtilizationCollections(t *testing.T) {
 			"time":        time.Now().UTC().Format(time.RFC3339),
 			"data": map[string]any{
 				"request_id": id,
-				"identity":   map[string]any{"user": user, "tenant": tenant},
+				"identity":   identity,
 				"resource":   map[string]string{"model": "e2e-uc-model"},
 				"usage":      map[string]int64{"input_tokens": tokens},
 			},
@@ -1267,8 +1274,8 @@ func TestUtilizationCollections(t *testing.T) {
 		requireStatus(t, resp, http.StatusNoContent)
 		resp.Body.Close()
 	}
-	ingest("evt-uc-1", "alice", 100) // 200 BU
-	ingest("evt-uc-2", "bob", 50)    // 100 BU
+	ingest("evt-uc-1", "alice", 100, "ml-team") // 200 BU, group member
+	ingest("evt-uc-2", "bob", 50)               // 100 BU, no groups
 
 	utilizationOf := func(body []byte) map[string]map[string]any {
 		var result map[string]any
@@ -1285,8 +1292,8 @@ func TestUtilizationCollections(t *testing.T) {
 	resp = doRequest(t, "GET", "/api/v1/utilization", nil)
 	requireStatus(t, resp, http.StatusOK)
 	admin := utilizationOf(readBody(t, resp))
-	if len(admin) != 3 {
-		t.Fatalf("admin utilization: expected 3 budgets, got %d (%v)", len(admin), admin)
+	if len(admin) != 5 {
+		t.Fatalf("admin utilization: expected 5 budgets, got %d (%v)", len(admin), admin)
 	}
 	if got := admin["e2e-uc-alice"]["spent"].(float64); got != 200 {
 		t.Fatalf("alice budget spent: got %v, want 200", got)
@@ -1294,21 +1301,31 @@ func TestUtilizationCollections(t *testing.T) {
 	if got := admin["e2e-uc-tenant"]["spent"].(float64); got != 300 {
 		t.Fatalf("tenant budget spent (alice+bob): got %v, want 300", got)
 	}
+	if got := admin["e2e-uc-group"]["spent"].(float64); got != 200 {
+		t.Fatalf("group budget spent (alice's event carried the group): got %v, want 200", got)
+	}
+	if got := admin["e2e-uc-org"]["spent"].(float64); got != 200 {
+		t.Fatalf("org budget spent (alice's event carried the organization): got %v, want 200", got)
+	}
 	if _, has := admin["e2e-uc-alice"]["my_spent"]; has {
 		t.Fatalf("admin utilization must not carry my_spent (whose would it be?): %v", admin["e2e-uc-alice"])
 	}
 
-	// --- Self-scoped: alice sees her budget and the tenant budget — not
-	// bob's — with her own spend alongside each total.
+	// --- Self-scoped without forwarded groups: alice sees her budget and
+	// the tenant budget — not bob's, not the group's — with her own spend
+	// alongside each total.
 	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
 		map[string]string{"X-MaaS-Username": "alice"})
 	requireStatus(t, resp, http.StatusOK)
 	mine := utilizationOf(readBody(t, resp))
 	if len(mine) != 2 {
-		t.Fatalf("alice utilization: expected 2 budgets (personal + tenant), got %d (%v)", len(mine), mine)
+		t.Fatalf("alice utilization without groups: expected 2 budgets (personal + tenant), got %d (%v)", len(mine), mine)
 	}
 	if _, has := mine["e2e-uc-bob"]; has {
 		t.Fatalf("alice must not see bob's budget: %v", mine)
+	}
+	if _, has := mine["e2e-uc-group"]; has {
+		t.Fatalf("alice without forwarded groups must not see the group budget: %v", mine)
 	}
 	if got := mine["e2e-uc-alice"]["my_spent"].(float64); got != 200 {
 		t.Fatalf("alice my_spent on personal budget: got %v, want 200", got)
@@ -1320,17 +1337,53 @@ func TestUtilizationCollections(t *testing.T) {
 		t.Fatalf("tenant budget total from alice's view: got %v, want 300 (everyone's)", got)
 	}
 
-	// --- A user with no personal budget still sees the tenant budget,
-	// with my_spent 0 (present, not omitted — 0 is an answer).
+	// --- Self-scoped with forwarded groups: the group budget joins the
+	// view — alice's event charged it, so spent and my_spent are hers.
 	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
-		map[string]string{"X-MaaS-Username": "carol"})
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "ml-team, platform-team"})
+	requireStatus(t, resp, http.StatusOK)
+	mine = utilizationOf(readBody(t, resp))
+	if len(mine) != 3 {
+		t.Fatalf("alice utilization with groups: expected 3 budgets (personal + tenant + group), got %d (%v)", len(mine), mine)
+	}
+	if _, has := mine["e2e-uc-org"]; has {
+		t.Fatalf("alice without forwarded organization must not see the org budget: %v", mine)
+	}
+	if got := mine["e2e-uc-group"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on group budget: got %v, want 200", got)
+	}
+	if got := mine["e2e-uc-group"]["spent"].(float64); got != 200 {
+		t.Fatalf("group budget total: got %v, want 200", got)
+	}
+
+	// --- With the organization forwarded too: all four subject kinds
+	// match — the full view admission governs by.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "ml-team", "X-MaaS-Organization-ID": "research"})
+	requireStatus(t, resp, http.StatusOK)
+	mine = utilizationOf(readBody(t, resp))
+	if len(mine) != 4 {
+		t.Fatalf("alice utilization with groups+org: expected 4 budgets, got %d (%v)", len(mine), mine)
+	}
+	if got := mine["e2e-uc-org"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on org budget: got %v, want 200", got)
+	}
+
+	// --- A user with no personal budget still sees the tenant budget,
+	// with my_spent 0 (present, not omitted — 0 is an answer). Group
+	// membership without matching spend: my_spent 0 on the group pot.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "carol", "X-MaaS-Group": "ml-team"})
 	requireStatus(t, resp, http.StatusOK)
 	carol := utilizationOf(readBody(t, resp))
-	if len(carol) != 1 {
-		t.Fatalf("carol utilization: expected 1 budget (tenant), got %d (%v)", len(carol), carol)
+	if len(carol) != 2 {
+		t.Fatalf("carol utilization: expected 2 budgets (tenant + group), got %d (%v)", len(carol), carol)
 	}
 	if got, has := carol["e2e-uc-tenant"]["my_spent"].(float64); !has || got != 0 {
 		t.Fatalf("carol my_spent on tenant budget: got %v has=%v, want 0 present", got, has)
+	}
+	if got, has := carol["e2e-uc-group"]["my_spent"].(float64); !has || got != 0 {
+		t.Fatalf("carol my_spent on group budget: got %v has=%v, want 0 present", got, has)
 	}
 
 	// --- No forwarded identity: a self-scoped endpoint must fail, not

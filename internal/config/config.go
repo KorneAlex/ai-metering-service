@@ -24,6 +24,17 @@ type Config struct {
 	// scoping and the created_by/updated_by audit columns. Defaults to
 	// X-MaaS-Username, the MaaS forwarded-identity convention.
 	UserHeader string `yaml:"userHeader"`
+	// GroupsHeader names the HTTP header carrying the authenticated
+	// caller's groups (Praxis proxies the request and forwards the groups
+	// MaaS authenticated upstream). It feeds the /my/utilization scoping.
+	// Defaults to X-MaaS-Group, the MaaS forwarded-identity convention.
+	GroupsHeader string `yaml:"groupsHeader"`
+	// OrganizationHeader names the HTTP header carrying the authenticated
+	// caller's organization id (Praxis proxies the request and forwards
+	// the organization MaaS authenticated upstream). It feeds the
+	// /my/utilization scoping. Defaults to X-MaaS-Organization-ID, the
+	// MaaS forwarded-identity convention.
+	OrganizationHeader string `yaml:"organizationHeader"`
 }
 
 type CatalogConfig struct {
@@ -66,8 +77,10 @@ type RenewalConfig struct {
 
 func Load(dir string) (*Config, error) {
 	cfg := &Config{
-		Port:       8080,
-		UserHeader: "X-MaaS-Username",
+		Port:               8080,
+		UserHeader:         "X-MaaS-Username",
+		GroupsHeader:       "X-MaaS-Group",
+		OrganizationHeader: "X-MaaS-Organization-ID",
 	}
 
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))

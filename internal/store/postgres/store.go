@@ -1272,6 +1272,20 @@ func (s *PGStore) SumBudgetCharges(ctx context.Context, tenantID, budgetID strin
 	return sumBudgetCharges(ctx, s.db, tenantID, budgetID, from, to)
 }
 
+// SumBudgetChargesForUser implements store.Store: the same window as
+// SumBudgetCharges, narrowed to one user's events.
+func (s *PGStore) SumBudgetChargesForUser(ctx context.Context, tenantID, budgetID, user string, from, to time.Time) (int64, error) {
+	var sum int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(sum(c.bu_cost), 0)
+		 FROM usage_charges c JOIN usage u ON u.id = c.usage_id
+		 WHERE u.tenant_id = $1 AND c.budget_ref = $2
+		   AND u."timestamp" >= $3 AND u."timestamp" < $4
+		   AND u.identity->>'user' = $5`,
+		tenantID, budgetID, from, to, user).Scan(&sum)
+	return sum, err
+}
+
 func scanRateResource(s scanner) (*api.RateResource, error) {
 	var r api.RateResource
 	var itemsJSON []byte

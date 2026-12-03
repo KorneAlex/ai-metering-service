@@ -71,8 +71,17 @@ Read-only global pricing imported from the model catalog (e.g. LiteLLM's `model_
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/v1/usage` | Aggregated usage with flexible grouping and time bucketing (admin). Event attributes: `group_by=attr:<name>`, repeatable filter `attribute=<name>==<value>` (same key = OR, different keys = AND) |
-| `GET` | `/api/v1/usage/me` | Self-scoped usage for the authenticated caller (attribute grouping/filtering included) |
+| `GET` | `/api/v1/utilization` | Current-period utilization for every budget in the tenant (admin), paginated |
 | `DELETE` | `/api/v1/usage` | Delete all usage records for the tenant — **debug builds only** (`--debug`), for test cleanup |
+
+### Self-scoped (`/my`)
+
+The `/my` namespace binds the subject to the caller's forwarded identity (`userHeader`, default `X-MaaS-Username`) — no admin role, never another user's data. When RBAC lands, this path prefix is the authz boundary: everything under `/my/` needs only a user identity; everything else becomes admin-gated.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/v1/my/usage` | The caller's own usage — same query surface as `/usage` (attributes included), identity dimensions rejected, identity filters forced |
+| `GET` | `/api/v1/my/utilization` | The budgets governing the caller: allocation vs consumption per budget, plus `my_spent` (the caller's own charges). Interim: matches `user`- and `tenant`-subject policies only — group/org budgets appear once the identity contract carries groups. Empty list = no budget applies = unlimited |
 
 ### Events
 

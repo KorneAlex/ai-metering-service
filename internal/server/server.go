@@ -54,10 +54,21 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, renewer *balance.
 
 	usage := handler.NewUsageHandler(s)
 	v1.GET("/usage", usage.Query)
-	v1.GET("/usage/me", usage.QueryMe)
 	if cfg.Debug {
 		v1.DELETE("/usage", usage.DeleteAll)
 	}
+
+	// The /my namespace: the same projections with the subject bound to
+	// the caller's forwarded identity — no admin role, never another
+	// user's data. Everything else in this group is tenant-admin-scoped
+	// today and gets the RBAC gate when authentication lands; the
+	// boundary is the path, so the future middleware is purely
+	// path-based.
+	v1.GET("/my/usage", usage.QueryMe)
+
+	utilization := handler.NewUtilizationHandler(s)
+	v1.GET("/utilization", utilization.List)
+	v1.GET("/my/utilization", utilization.Me)
 
 	// Ingest is machine-to-machine — Praxis (the gateway) emits usage
 	// events, possibly via an OTEL Collector that forwards no management

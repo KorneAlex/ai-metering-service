@@ -20,7 +20,7 @@ type Config struct {
 	Catalog  CatalogConfig  `yaml:"catalog"`
 	// UserHeader names the HTTP header carrying the authenticated
 	// caller's forwarded identity (Praxis proxies the request and
-	// forwards the user MaaS authenticated upstream). It feeds /usage/me
+	// forwards the user MaaS authenticated upstream). It feeds the /my
 	// scoping and the created_by/updated_by audit columns. Defaults to
 	// X-MaaS-Username, the MaaS forwarded-identity convention.
 	UserHeader string `yaml:"userHeader"`

@@ -9,7 +9,6 @@ import (
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/balance"
-	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"github.com/opendatahub-io/ai-metering-service/internal/period"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 	"github.com/opendatahub-io/ai-metering-service/internal/utils"
@@ -127,41 +126,11 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 		return
 	}
 
-	now := time.Now().UTC()
-	d, err := period.Parse(budget.Spec.PeriodDuration)
+	u, err := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, time.Now().UTC())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrInternal, "invalid period duration"))
+		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
 		return
 	}
-	window, err := period.WindowAt(budget.Spec.PeriodStart, d, now)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrInternal, "failed to resolve period window"))
-		return
-	}
-	policies, err := h.store.FindPoliciesForBudget(c.Request.Context(), tenantID, budget.Metadata.ID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to find budget policies"))
-		return
-	}
-
-	// The same windows rebuildBalance sums: the completed previous period
-	// (skipped in the first period — nothing has completed to earn carry
-	// or accrue debt) and the current period up to now.
-	prevSpent := int64(0)
-	if !window.PrevStart.Equal(window.CurrentStart) {
-		prevSpent, err = h.store.SumBudgetCharges(c.Request.Context(), tenantID, budget.Metadata.ID, window.PrevStart, window.CurrentStart)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum previous period charges"))
-			return
-		}
-	}
-	spent, err := h.store.SumBudgetCharges(c.Request.Context(), tenantID, budget.Metadata.ID, window.CurrentStart, now)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum current period charges"))
-		return
-	}
-
-	u := balance.ComputeUtilization(*budget, policies, window, prevSpent, spent, now)
 
 	// Refresh the cost-governance gauges with the values just computed:
 	// the utilization read already derives the opening balance and
@@ -170,8 +139,7 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 	// effect of a read is deliberate — the alternative (maintaining
 	// spent at ingest) would need the opening-balance rules on the hot
 	// path.
-	metrics.SetBudgetPeriod(tenantID, budget.Metadata.ID, budget.Spec.Limit, u.Opening, spent)
-	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, u.Remaining)
+	refreshUtilizationGauges(tenantID, u)
 
 	c.JSON(http.StatusOK, u)
 }

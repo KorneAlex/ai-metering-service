@@ -58,6 +58,12 @@ type BudgetUtilization struct {
 	// BurnRate is the average BU/day since the period start; null before
 	// 24 hours have elapsed (an extrapolation from less would be noise).
 	BurnRate *float64 `json:"burn_rate"`
+
+	// MySpent is the caller's own charges within this budget's current
+	// period — set only by the self-scoped view (/my/utilization), where
+	// Spent is everyone's spend on a shared budget and the caller needs
+	// both to tell "the team is burning it" from "I am". Absent elsewhere.
+	MySpent *int64 `json:"my_spent,omitempty"`
 	// ProjectedExhaustion is when the remaining balance hits zero at the
 	// current burn rate; null when already in overage or no rate yet. May
 	// lie beyond the period end — the budget renews first; compare with

@@ -47,18 +47,28 @@ func (h *UsageHandler) Query(c *gin.Context) {
 }
 
 func (h *UsageHandler) QueryMe(c *gin.Context) {
+	user := c.GetString("user")
+	if user == "" {
+		c.JSON(http.StatusBadRequest, api.NewError(api.ErrBadRequest,
+			"missing forwarded identity: /my endpoints require the user identity header (config userHeader)"))
+		return
+	}
+
 	query, qerr := buildUsageQuery(c)
 	if qerr != nil {
 		c.JSON(http.StatusBadRequest, qerr)
 		return
 	}
-	query.User = c.GetString("user")
+	// The scope is forced: without a user the query would silently widen
+	// to the whole tenant — the one failure a self-scoped endpoint must
+	// never have.
+	query.User = user
 	query.Group = ""
 	query.Org = ""
 
 	for _, dim := range query.GroupBy {
 		if dim == "user" || dim == "group" || dim == "org" {
-			c.JSON(http.StatusBadRequest, api.NewError(api.ErrInvalidGroupBy, "identity dimensions not allowed in /usage/me group_by"))
+			c.JSON(http.StatusBadRequest, api.NewError(api.ErrInvalidGroupBy, "identity dimensions not allowed in /my/usage group_by"))
 			return
 		}
 	}

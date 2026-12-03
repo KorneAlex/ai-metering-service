@@ -68,6 +68,10 @@ type Store interface {
 	// ledger-derived spend that renewal, reconcile, and rebuild all derive
 	// balances from.
 	SumBudgetCharges(ctx context.Context, tenantID, budgetID string, from, to time.Time) (int64, error)
+	// SumBudgetChargesForUser narrows SumBudgetCharges to one user's
+	// charges — the self-scoped view's "my spend within this budget",
+	// where SumBudgetCharges is everyone's.
+	SumBudgetChargesForUser(ctx context.Context, tenantID, budgetID, user string, from, to time.Time) (int64, error)
 
 	// SettleUsage persists the usage event and its per-budget charges in
 	// one round trip: the event row is upserted (a redelivery reuses the

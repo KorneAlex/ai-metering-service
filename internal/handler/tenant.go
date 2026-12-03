@@ -42,7 +42,7 @@ func ForwardedIdentity(header string) gin.HandlerFunc {
 }
 
 // getActor returns the forwarded caller identity from the context — the
-// same value /usage/me scopes by. Empty when no proxy identity was present
+// same value the /my endpoints scope by. Empty when no proxy identity was present
 // (recorded as an empty actor rather than guessing).
 func getActor(c *gin.Context) string {
 	return c.GetString("user")

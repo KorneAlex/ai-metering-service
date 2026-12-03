@@ -1,15 +1,54 @@
 package balance
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/period"
+	"github.com/opendatahub-io/ai-metering-service/internal/store"
 )
 
 // The utilization projection: a budget's current-period spend against its
 // opening balance, computable at any time from the ledger — the mirror of
 // what the renewal process enforces.
+
+// Utilization computes one budget's current-period utilization snapshot
+// from the ledger — the shared body of every utilization endpoint: the
+// per-budget API, the admin collection, and the self-scoped view. Pure
+// ledger derivation, no Redis access; the same windows rebuildBalance
+// sums, so every surface reports the state admission enforces.
+func Utilization(ctx context.Context, s store.Store, tenantID string, budget api.BudgetResource, now time.Time) (api.BudgetUtilization, error) {
+	d, err := period.Parse(budget.Spec.PeriodDuration)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, err)
+	}
+	window, err := period.WindowAt(budget.Spec.PeriodStart, d, now)
+	if err != nil {
+		return api.BudgetUtilization{}, err
+	}
+	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("find policies: %w", err)
+	}
+
+	// The same windows rebuildBalance sums: the completed previous period
+	// (skipped in the first period — nothing has completed to earn carry
+	// or accrue debt) and the current period up to now.
+	prevSpent := int64(0)
+	if !window.PrevStart.Equal(window.CurrentStart) {
+		prevSpent, err = s.SumBudgetCharges(ctx, tenantID, budget.Metadata.ID, window.PrevStart, window.CurrentStart)
+		if err != nil {
+			return api.BudgetUtilization{}, fmt.Errorf("sum previous period charges: %w", err)
+		}
+	}
+	spent, err := s.SumBudgetCharges(ctx, tenantID, budget.Metadata.ID, window.CurrentStart, now)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("sum current period charges: %w", err)
+	}
+	return ComputeUtilization(budget, policies, window, prevSpent, spent, now), nil
+}
 
 // ComputeUtilization derives a budget's current-period utilization
 // snapshot from the ledger sums. Pure: no Redis access — opening minus

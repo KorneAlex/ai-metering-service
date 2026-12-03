@@ -749,7 +749,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
 
-  /api/v1/usage/me:
+  /api/v1/my/usage:
     get:
       tags: [Usage]
       summary: Query the caller's own usage
@@ -760,10 +760,12 @@ paths:
         recorded in `created_by`. The scope is forced: `user`, `group`,
         and `org` filters are ignored, and those dimensions are rejected
         in `group_by` — this endpoint never exposes other users' usage.
-        Accepts the same `range`, `from`, `to`, `group_by`,
-        `granularity`, `model`, `provider`, `budget`, `attribute`,
-        `order_by`, `percentiles`, `limit` and `offset` parameters as the
-        main usage query (including `group_by=attr:<name>`).
+        A missing forwarded identity is a 400, never a silent widening
+        to the tenant. Accepts the same `range`, `from`, `to`,
+        `group_by`, `granularity`, `model`, `provider`, `budget`,
+        `attribute`, `order_by`, `percentiles`, `limit` and `offset`
+        parameters as the main usage query (including
+        `group_by=attr:<name>`).
       operationId: queryMyUsage
       parameters:
         - $ref: "#/components/parameters/Tenant"
@@ -882,6 +884,95 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/MissingTenant"
+
+  /api/v1/utilization:
+    get:
+      tags: [Utilization]
+      summary: Every budget's current-period utilization (admin)
+      description: |
+        The utilization projection as a collection: every budget in the
+        tenant, each with its current-period allocation vs consumption —
+        the same projection as `GET /budgets/{id}/utilization`, budget
+        set resolved as "all of them" instead of by id. Paginated like
+        the budget listing it projects.
+      operationId: listUtilization
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Page size; defaults to 100.
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Page offset.
+      responses:
+        "200":
+          description: One utilization per budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  total:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BudgetUtilization"
+        "403":
+          $ref: "#/components/responses/MissingTenant"
+        "500":
+          $ref: "#/components/responses/Internal"
+
+  /api/v1/my/utilization:
+    get:
+      tags: [Utilization]
+      summary: The budgets governing the caller, with allocation vs consumption
+      description: |
+        The self-scoped utilization view: every budget whose policies
+        match the caller's identity, each with its current-period
+        allocation vs consumption, plus `my_spent` — the caller's own
+        charges within the budget's current period, which on a shared
+        budget is the difference between "the pot is running out" and "I
+        am draining it". No admin role: the forwarded identity is the
+        only authorization basis. Empty items is a real answer — no
+        budget governs the caller, so admission reads them as unlimited.
+
+        Interim scope: the forwarded identity is the user alone, so only
+        `user`- and `tenant`-subject policies match; group- and
+        organization-subject budgets are invisible here until the
+        identity contract carries groups/organization. A missing
+        forwarded identity is a 400, never a silent widening.
+      operationId: queryMyUtilization
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: One utilization per governing budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BudgetUtilization"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/MissingTenant"
+        "500":
+          $ref: "#/components/responses/Internal"
 
   /api/v1/events:
     post:
@@ -1330,6 +1421,14 @@ components:
           type: integer
           format: int64
           description: Current-period charges, from the ledger.
+        my_spent:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            The caller's own charges within the current period — present
+            only in the self-scoped view (/my/utilization), where spent
+            is everyone's spend on a shared budget. Absent elsewhere.
         remaining:
           type: integer
           format: int64

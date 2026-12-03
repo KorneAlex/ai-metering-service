@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -460,7 +461,7 @@ func TestEvents_Ingest100(t *testing.T) {
 	// rejected. The same events queried unscoped show all 100.
 	expectedAlice := int64(eventCount / len(users))
 	t.Run("usage_me_scopes_to_caller", func(t *testing.T) {
-		resp := doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d", nil,
+		resp := doRequestWithHeaders(t, "GET", "/api/v1/my/usage?range=30d", nil,
 			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusOK)
 		var result map[string]any
@@ -472,20 +473,20 @@ func TestEvents_Ingest100(t *testing.T) {
 		}
 		row := data[0].(map[string]any)
 		if got := int64(row["requests"].(float64)); got != expectedAlice {
-			t.Errorf("/usage/me requests = %d, want %d (only alice's events)", got, expectedAlice)
+			t.Errorf("/my/usage requests = %d, want %d (only alice's events)", got, expectedAlice)
 		}
 
 		// The scope is forced: an explicit user filter is ignored.
-		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&user=bob", nil,
+		resp = doRequestWithHeaders(t, "GET", "/api/v1/my/usage?range=30d&user=bob", nil,
 			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusOK)
 		json.Unmarshal(readBody(t, resp), &result)
 		if got := int64(result["data"].([]any)[0].(map[string]any)["requests"].(float64)); got != expectedAlice {
-			t.Errorf("/usage/me with user filter = %d, want %d (filter must be ignored)", got, expectedAlice)
+			t.Errorf("/my/usage with user filter = %d, want %d (filter must be ignored)", got, expectedAlice)
 		}
 
 		// Identity dimensions in group_by are rejected.
-		resp = doRequestWithHeaders(t, "GET", "/api/v1/usage/me?range=30d&group_by=user", nil,
+		resp = doRequestWithHeaders(t, "GET", "/api/v1/my/usage?range=30d&group_by=user", nil,
 			map[string]string{"X-MaaS-Username": "alice"})
 		requireStatus(t, resp, http.StatusBadRequest)
 		resp.Body.Close()
@@ -1064,4 +1065,333 @@ func TestEventsIngest_NoTenantHeader(t *testing.T) {
 	if !found {
 		t.Fatalf("event ingested without X-Tenant not visible under its payload tenant: %v", result["data"])
 	}
+}
+
+// Event attributes are query-only dimensions: they never influence
+// admission or charging, but the usage query can group by them
+// (group_by=attr:<name>) and filter on them (attribute=<name>==<value>,
+// repeatable). Same-key repeats are a disjunction — an event carries one
+// value per attribute — and different keys conjoin.
+func TestUsageAttributes(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-attributes-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-attributes-budget", "limit": 100000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	// Three events: two subscriptions plus one event with no attributes
+	// at all (groups under ""). Charging is uniform — 100 input tokens at
+	// 2 BU each — so any difference in the numbers below is the attribute
+	// dimension, not pricing.
+	ingest := func(id, user string, attributes map[string]string) {
+		data := map[string]any{
+			"request_id": id,
+			"identity":   map[string]any{"user": user, "tenant": tenant},
+			"resource":   map[string]string{"model": "e2e-attributes-model"},
+			"usage":      map[string]int64{"input_tokens": 100},
+		}
+		if attributes != nil {
+			data["attributes"] = attributes
+		}
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data":        data,
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	ingest("evt-attr-1", "alice", map[string]string{"subscription": "gold", "region": "eu"})
+	ingest("evt-attr-2", "bob", map[string]string{"subscription": "silver", "region": "eu"})
+	ingest("evt-attr-3", "carol", nil)
+
+	groups := func(t *testing.T, query string) map[string]int64 {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&"+query, nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+		out := make(map[string]int64)
+		for _, row := range result["data"].([]any) {
+			bucket := row.(map[string]any)
+			dims := bucket["dimensions"].(map[string]any)
+			key := ""
+			for _, v := range dims {
+				if s, ok := v.(string); ok {
+					key = s
+				}
+			}
+			out[key] += int64(bucket["requests"].(float64))
+		}
+		return out
+	}
+
+	// --- group_by=attr:subscription: gold, silver, and the empty group
+	// for the attribute-less event.
+	got := groups(t, "group_by=attr:subscription")
+	want := map[string]int64{"gold": 1, "silver": 1, "": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("group_by=attr:subscription: got %v, want %v", got, want)
+	}
+
+	// --- Single-key filter.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1}) {
+		t.Fatalf("attribute=subscription==gold: got %v", got)
+	}
+
+	// --- Same key repeated: disjunction (IN) — gold OR silver, the
+	// attribute-less event excluded.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=subscription==silver")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1, "silver": 1}) {
+		t.Fatalf("same-key attribute repeats: got %v", got)
+	}
+
+	// --- Different keys: conjunction — subscription=gold AND region=eu.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=region==eu")
+	if !reflect.DeepEqual(got, map[string]int64{"gold": 1}) {
+		t.Fatalf("cross-key attributes: got %v", got)
+	}
+
+	// --- Conjunction that matches nothing: gold AND silver on one event
+	// is impossible — one value per key — so this is empty, not an error.
+	got = groups(t, "group_by=attr:subscription&attribute=subscription==gold&attribute=region==us")
+	if len(got) != 0 {
+		t.Fatalf("impossible conjunction: got %v, want empty", got)
+	}
+
+	// --- /usage/me: attribute dims allowed (identity dims are not), and
+	// the filter applies within the caller's own scope.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/usage?range=24h&group_by=attr:subscription&attribute=subscription==gold", nil,
+		map[string]string{"X-MaaS-Username": "alice"})
+	requireStatus(t, resp, http.StatusOK)
+	var meResult map[string]any
+	json.Unmarshal(readBody(t, resp), &meResult)
+	meData := meResult["data"].([]any)
+	if len(meData) != 1 || meData[0].(map[string]any)["dimensions"].(map[string]any)["attr:subscription"] != "gold" {
+		t.Fatalf("/my/usage attribute group: %v", meData)
+	}
+
+	// --- Malformed filter: rejected, not ignored.
+	resp = doRequest(t, "GET", "/api/v1/usage?range=24h&attribute=subscription", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
+	resp = doRequest(t, "GET", "/api/v1/usage?range=24h&attribute=bad key==gold", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
+}
+
+// The utilization collections: /utilization projects every budget in the
+// tenant (admin), /my/utilization projects the budgets governing the
+// caller (self-scoped, no admin role) — with the caller's own spend
+// within each budget alongside the budget's total.
+func TestUtilizationCollections(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-utilization-collections-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	budgetIDFor := func(t *testing.T, name, subjectKind, subjectName string, limit int64) string {
+		resp := doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+			"name": name, "limit": limit,
+			"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+			"period_duration": "P1M", "renewal_type": "drain",
+		})
+		requireStatus(t, resp, http.StatusCreated)
+		var created map[string]any
+		json.Unmarshal(readBody(t, resp), &created)
+		id := created["metadata"].(map[string]any)["id"].(string)
+
+		resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+			"budget_ref": id,
+			"rate_ref":   rateID,
+			"subjects":   []map[string]string{{"kind": subjectKind, "name": subjectName}},
+		})
+		requireStatus(t, resp, http.StatusCreated)
+		resp.Body.Close()
+		return id
+	}
+	budgetIDFor(t, "e2e-uc-alice", "user", "alice", 1000)
+	budgetIDFor(t, "e2e-uc-tenant", "tenant", tenant, 5000)
+	budgetIDFor(t, "e2e-uc-bob", "user", "bob", 500)
+	budgetIDFor(t, "e2e-uc-group", "group", "ml-team", 800)
+	budgetIDFor(t, "e2e-uc-org", "organization", "research", 2000)
+
+	ingest := func(id, user string, tokens int64, groups ...string) {
+		identity := map[string]any{"user": user, "tenant": tenant}
+		if len(groups) > 0 {
+			identity["groups"] = groups
+			identity["organization"] = "research"
+		}
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"request_id": id,
+				"identity":   identity,
+				"resource":   map[string]string{"model": "e2e-uc-model"},
+				"usage":      map[string]int64{"input_tokens": tokens},
+			},
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	ingest("evt-uc-1", "alice", 100, "ml-team") // 200 BU, group member
+	ingest("evt-uc-2", "bob", 50)               // 100 BU, no groups
+
+	utilizationOf := func(body []byte) map[string]map[string]any {
+		var result map[string]any
+		json.Unmarshal(body, &result)
+		out := make(map[string]map[string]any)
+		for _, item := range result["items"].([]any) {
+			u := item.(map[string]any)
+			out[u["budget_name"].(string)] = u
+		}
+		return out
+	}
+
+	// --- Admin: every budget in the tenant, projected.
+	resp = doRequest(t, "GET", "/api/v1/utilization", nil)
+	requireStatus(t, resp, http.StatusOK)
+	admin := utilizationOf(readBody(t, resp))
+	if len(admin) != 5 {
+		t.Fatalf("admin utilization: expected 5 budgets, got %d (%v)", len(admin), admin)
+	}
+	if got := admin["e2e-uc-alice"]["spent"].(float64); got != 200 {
+		t.Fatalf("alice budget spent: got %v, want 200", got)
+	}
+	if got := admin["e2e-uc-tenant"]["spent"].(float64); got != 300 {
+		t.Fatalf("tenant budget spent (alice+bob): got %v, want 300", got)
+	}
+	if got := admin["e2e-uc-group"]["spent"].(float64); got != 200 {
+		t.Fatalf("group budget spent (alice's event carried the group): got %v, want 200", got)
+	}
+	if got := admin["e2e-uc-org"]["spent"].(float64); got != 200 {
+		t.Fatalf("org budget spent (alice's event carried the organization): got %v, want 200", got)
+	}
+	if _, has := admin["e2e-uc-alice"]["my_spent"]; has {
+		t.Fatalf("admin utilization must not carry my_spent (whose would it be?): %v", admin["e2e-uc-alice"])
+	}
+
+	// --- Self-scoped without forwarded groups: alice sees her budget and
+	// the tenant budget — not bob's, not the group's — with her own spend
+	// alongside each total.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice"})
+	requireStatus(t, resp, http.StatusOK)
+	mine := utilizationOf(readBody(t, resp))
+	if len(mine) != 2 {
+		t.Fatalf("alice utilization without groups: expected 2 budgets (personal + tenant), got %d (%v)", len(mine), mine)
+	}
+	if _, has := mine["e2e-uc-bob"]; has {
+		t.Fatalf("alice must not see bob's budget: %v", mine)
+	}
+	if _, has := mine["e2e-uc-group"]; has {
+		t.Fatalf("alice without forwarded groups must not see the group budget: %v", mine)
+	}
+	if got := mine["e2e-uc-alice"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on personal budget: got %v, want 200", got)
+	}
+	if got := mine["e2e-uc-tenant"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on tenant budget: got %v, want 200", got)
+	}
+	if got := mine["e2e-uc-tenant"]["spent"].(float64); got != 300 {
+		t.Fatalf("tenant budget total from alice's view: got %v, want 300 (everyone's)", got)
+	}
+
+	// --- Self-scoped with forwarded groups: the group budget joins the
+	// view — alice's event charged it, so spent and my_spent are hers.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "ml-team, platform-team"})
+	requireStatus(t, resp, http.StatusOK)
+	mine = utilizationOf(readBody(t, resp))
+	if len(mine) != 3 {
+		t.Fatalf("alice utilization with groups: expected 3 budgets (personal + tenant + group), got %d (%v)", len(mine), mine)
+	}
+	if _, has := mine["e2e-uc-org"]; has {
+		t.Fatalf("alice without forwarded organization must not see the org budget: %v", mine)
+	}
+	if got := mine["e2e-uc-group"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on group budget: got %v, want 200", got)
+	}
+	if got := mine["e2e-uc-group"]["spent"].(float64); got != 200 {
+		t.Fatalf("group budget total: got %v, want 200", got)
+	}
+
+	// --- With the organization forwarded too: all four subject kinds
+	// match — the full view admission governs by.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "ml-team", "X-MaaS-Organization-ID": "research"})
+	requireStatus(t, resp, http.StatusOK)
+	mine = utilizationOf(readBody(t, resp))
+	if len(mine) != 4 {
+		t.Fatalf("alice utilization with groups+org: expected 4 budgets, got %d (%v)", len(mine), mine)
+	}
+	if got := mine["e2e-uc-org"]["my_spent"].(float64); got != 200 {
+		t.Fatalf("alice my_spent on org budget: got %v, want 200", got)
+	}
+
+	// --- A user with no personal budget still sees the tenant budget,
+	// with my_spent 0 (present, not omitted — 0 is an answer). Group
+	// membership without matching spend: my_spent 0 on the group pot.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "carol", "X-MaaS-Group": "ml-team"})
+	requireStatus(t, resp, http.StatusOK)
+	carol := utilizationOf(readBody(t, resp))
+	if len(carol) != 2 {
+		t.Fatalf("carol utilization: expected 2 budgets (tenant + group), got %d (%v)", len(carol), carol)
+	}
+	if got, has := carol["e2e-uc-tenant"]["my_spent"].(float64); !has || got != 0 {
+		t.Fatalf("carol my_spent on tenant budget: got %v has=%v, want 0 present", got, has)
+	}
+	if got, has := carol["e2e-uc-group"]["my_spent"].(float64); !has || got != 0 {
+		t.Fatalf("carol my_spent on group budget: got %v has=%v, want 0 present", got, has)
+	}
+
+	// --- No forwarded identity: a self-scoped endpoint must fail, not
+	// silently widen to the tenant.
+	resp = doRequest(t, "GET", "/api/v1/my/utilization", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
+	resp = doRequest(t, "GET", "/api/v1/my/usage?range=24h", nil)
+	requireStatus(t, resp, http.StatusBadRequest)
+	resp.Body.Close()
 }

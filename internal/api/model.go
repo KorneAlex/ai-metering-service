@@ -58,6 +58,12 @@ type BudgetUtilization struct {
 	// BurnRate is the average BU/day since the period start; null before
 	// 24 hours have elapsed (an extrapolation from less would be noise).
 	BurnRate *float64 `json:"burn_rate"`
+
+	// MySpent is the caller's own charges within this budget's current
+	// period — set only by the self-scoped view (/my/utilization), where
+	// Spent is everyone's spend on a shared budget and the caller needs
+	// both to tell "the team is burning it" from "I am". Absent elsewhere.
+	MySpent *int64 `json:"my_spent,omitempty"`
 	// ProjectedExhaustion is when the remaining balance hits zero at the
 	// current burn rate; null when already in overage or no rate yet. May
 	// lie beyond the period end — the budget renews first; compare with
@@ -174,16 +180,19 @@ type OverageConfig struct {
 }
 
 // UsageRecord is one row of the usage table: event-level facts, 1:1 with the
-// CloudEvent. Per-charge facts live in UsageCharge.
+// CloudEvent. Per-charge facts live in UsageCharge. Attributes are
+// query-only dimensions (filters, group_by): they never influence admission
+// or charging.
 type UsageRecord struct {
-	ID        int64             `json:"id"`
-	TenantID  string            `json:"tenant_id"`
-	EventID   string            `json:"event_id"`
-	RequestID string            `json:"request_id"`
-	Timestamp time.Time         `json:"timestamp"`
-	Identity  map[string]any    `json:"identity"`
-	Resource  map[string]string `json:"resource"`
-	Usage     map[string]int64  `json:"usage"`
+	ID         int64             `json:"id"`
+	TenantID   string            `json:"tenant_id"`
+	EventID    string            `json:"event_id"`
+	RequestID  string            `json:"request_id"`
+	Timestamp  time.Time         `json:"timestamp"`
+	Identity   map[string]any    `json:"identity"`
+	Resource   map[string]string `json:"resource"`
+	Usage      map[string]int64  `json:"usage"`
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // UsageCharge is one row of the usage_charges table: the budget a usage

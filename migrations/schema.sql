@@ -84,7 +84,9 @@ CREATE TABLE resource_rates_catalog (
 );
 CREATE UNIQUE INDEX idx_resource_rates_catalog_resource ON resource_rates_catalog (md5(resource::text));
 
--- Event-level facts, one row per CloudEvent.
+-- Event-level facts, one row per CloudEvent. attributes are query-only
+-- dimensions (usage filters, group_by=attr:<name>): they never influence
+-- admission or charging.
 CREATE TABLE usage (
     id          BIGSERIAL PRIMARY KEY,
     tenant_id   TEXT NOT NULL,
@@ -94,6 +96,7 @@ CREATE TABLE usage (
     identity    JSONB NOT NULL,
     resource    JSONB NOT NULL,
     usage       JSONB NOT NULL,
+    attributes  JSONB NOT NULL DEFAULT '{}',
     UNIQUE (tenant_id, event_id)
 );
 
@@ -128,3 +131,8 @@ CREATE AGGREGATE jsonb_sum_agg(jsonb) (
   STYPE = jsonb,
   INITCOND = '{}'
 );
+
+-- Incremental migration for existing deployments (schema.sql is applied
+-- manually, so new columns also appear here as idempotent ALTERs): event
+-- attributes, query-only dimensions carried alongside the usage facts.
+ALTER TABLE usage ADD COLUMN IF NOT EXISTS attributes JSONB NOT NULL DEFAULT '{}';

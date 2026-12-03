@@ -6,9 +6,12 @@ data:
   config.yaml: |
     port: 8080
 
-    # Header carrying the forwarded authenticated identity (Praxis contract):
-    # feeds /usage/me scoping and created_by/updated_by audit columns.
+    # Headers carrying the forwarded authenticated identity (Praxis contract):
+    # feeds the /my endpoints' scoping and created_by/updated_by audit columns.
+    # groupsHeader is a comma-separated list of the caller's groups.
     userHeader: X-MaaS-Username
+    groupsHeader: X-MaaS-Group
+    organizationHeader: X-MaaS-Organization-ID
 
     tls:
       certFile: ""

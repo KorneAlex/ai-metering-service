@@ -33,8 +33,13 @@ type UsageQuery struct {
 	OrderBy     string
 	Direction   string
 	Percentiles string
-	Limit       int
-	Offset      int
+	// Attributes filters on the event's attribute map: key -> accepted
+	// values. Repeats of the same key are a disjunction (IN) — an event
+	// carries one value per attribute key, so a conjunction could never
+	// match anything. Different keys conjoin.
+	Attributes map[string][]string
+	Limit      int
+	Offset     int
 }
 
 type UsageResult struct {

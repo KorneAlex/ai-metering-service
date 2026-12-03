@@ -13,8 +13,9 @@ type CloudEvent struct {
 }
 
 type CloudEventData struct {
-	RequestID string            `json:"request_id"`
-	Identity  Identity          `json:"identity"`
-	Resource  map[string]string `json:"resource"`
-	Usage     map[string]int64  `json:"usage"`
+	RequestID  string            `json:"request_id"`
+	Identity   Identity          `json:"identity"`
+	Resource   map[string]string `json:"resource"`
+	Usage      map[string]int64  `json:"usage"`
+	Attributes map[string]string `json:"attributes"`
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -831,6 +833,15 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 	if err != nil {
 		return nil, err
 	}
+	// A nil attribute map marshals to JSON null, which the NOT NULL column
+	// rejects — normalize to the empty object, the same value events
+	// without attributes carry.
+	attributes := []byte("{}")
+	if record.Attributes != nil {
+		if attributes, err = json.Marshal(record.Attributes); err != nil {
+			return nil, err
+		}
+	}
 
 	refs := make([]string, len(charges))
 	costs := make([]int64, len(charges))
@@ -841,19 +852,19 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 
 	rows, err := s.db.QueryContext(ctx,
 		`WITH u AS (
-		    INSERT INTO usage (tenant_id, event_id, request_id, "timestamp", identity, resource, usage)
-		    VALUES ($1, $2, $3, $4, $5, $6, $7)
+		    INSERT INTO usage (tenant_id, event_id, request_id, "timestamp", identity, resource, usage, attributes)
+		    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		    ON CONFLICT (tenant_id, event_id)
 		    DO UPDATE SET event_id = EXCLUDED.event_id
 		    RETURNING id
 		)
 		INSERT INTO usage_charges (usage_id, budget_ref, bu_cost)
 		SELECT u.id, b.ref, b.cost
-		FROM u, unnest($8::text[], $9::bigint[]) AS b(ref, cost)
+		FROM u, unnest($9::text[], $10::bigint[]) AS b(ref, cost)
 		ON CONFLICT (usage_id, budget_ref) DO NOTHING
 		RETURNING budget_ref`,
 		record.TenantID, record.EventID, record.RequestID, record.Timestamp,
-		identity, resource, usage, pq.Array(refs), pq.Array(costs))
+		identity, resource, usage, attributes, pq.Array(refs), pq.Array(costs))
 	if err != nil {
 		return nil, err
 	}
@@ -1064,6 +1075,16 @@ func usageFilters(tenantID string, query *api.UsageQuery, p *usageQueryPlan) ([]
 	if query.Budget != "" {
 		add("c.budget_ref = $%d", query.Budget)
 	}
+	// Attribute filters: one predicate per key — same-key repeats are a
+	// disjunction (an event carries a single value per attribute key, so
+	// a conjunction could never match), different keys conjoin. Keys are
+	// handler-validated (word characters only) before being embedded;
+	// values are always bind parameters.
+	for _, key := range slices.Sorted(maps.Keys(query.Attributes)) {
+		where = append(where, fmt.Sprintf("attributes->>'%s' = ANY($%d)", key, argN))
+		args = append(args, pq.Array(query.Attributes[key]))
+		argN++
+	}
 	return where, args
 }
 
@@ -1251,6 +1272,20 @@ func (s *PGStore) SumBudgetCharges(ctx context.Context, tenantID, budgetID strin
 	return sumBudgetCharges(ctx, s.db, tenantID, budgetID, from, to)
 }
 
+// SumBudgetChargesForUser implements store.Store: the same window as
+// SumBudgetCharges, narrowed to one user's events.
+func (s *PGStore) SumBudgetChargesForUser(ctx context.Context, tenantID, budgetID, user string, from, to time.Time) (int64, error) {
+	var sum int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(sum(c.bu_cost), 0)
+		 FROM usage_charges c JOIN usage u ON u.id = c.usage_id
+		 WHERE u.tenant_id = $1 AND c.budget_ref = $2
+		   AND u."timestamp" >= $3 AND u."timestamp" < $4
+		   AND u.identity->>'user' = $5`,
+		tenantID, budgetID, from, to, user).Scan(&sum)
+	return sum, err
+}
+
 func scanRateResource(s scanner) (*api.RateResource, error) {
 	var r api.RateResource
 	var itemsJSON []byte
@@ -1301,8 +1336,12 @@ func scanBudgetPolicyResource(s scanner) (*api.BudgetPolicyResource, error) {
 // dimension group together under "" instead of failing the row scan on
 // SQL NULL — the same convention the budget dimension uses for unmetered
 // events. The dim is embedded in SQL, so callers must validate it (the
-// handler allows word characters, dashes and underscores only).
+// handler allows word characters, dashes and underscores only, with the
+// attr: prefix namespacing event attributes).
 func dimensionExpr(dim string) string {
+	if name, ok := strings.CutPrefix(dim, "attr:"); ok {
+		return "COALESCE(attributes->>'" + name + "', '')"
+	}
 	switch dim {
 	case "user":
 		return "COALESCE(identity->>'user', '')"

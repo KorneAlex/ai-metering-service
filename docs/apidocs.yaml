@@ -598,6 +598,13 @@ paths:
             empty string. Dimensions are restricted to word characters,
             dashes and underscores.
 
+            `attr:<name>` groups by an event attribute —
+            `group_by=attr:subscription` groups by the events'
+            `attributes.subscription`. The prefix namespaces attributes
+            away from resource keys: a bare `subscription` keeps meaning
+            `resource.subscription`. Events without the attribute group
+            under the empty string.
+
             `budget` groups by the budgets events were charged to (from
             the per-charge ledger): each group shows the events charged to
             that budget, with `bu_cost` being that budget's charges. An
@@ -652,6 +659,22 @@ paths:
           description: |
             Filter by budget id: the result aggregates the events charged
             to that budget, with bu_cost being the budget's charges.
+        - name: attribute
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Filter by event attribute: `attribute=subscription==gold`.
+            Repeatable. Each entry is `<name>==<value>`, split on the
+            first `==` only (values may contain equals signs); names are
+            restricted to word characters, dashes and underscores.
+
+            An event carries one value per attribute key, so repeats of
+            the SAME name are a disjunction (`subscription==gold` OR
+            `subscription==silver`), while different names conjoin.
+            Attributes never influence admission or charging — they are
+            query dimensions only.
         - name: order_by
           in: query
           required: false
@@ -726,7 +749,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal"
 
-  /api/v1/usage/me:
+  /api/v1/my/usage:
     get:
       tags: [Usage]
       summary: Query the caller's own usage
@@ -737,10 +760,12 @@ paths:
         recorded in `created_by`. The scope is forced: `user`, `group`,
         and `org` filters are ignored, and those dimensions are rejected
         in `group_by` — this endpoint never exposes other users' usage.
-        Accepts the same `range`, `from`, `to`, `group_by`,
-        `granularity`, `model`, `provider`, `budget`, `order_by`,
-        `percentiles`, `limit` and `offset` parameters as the main usage
-        query.
+        A missing forwarded identity is a 400, never a silent widening
+        to the tenant. Accepts the same `range`, `from`, `to`,
+        `group_by`, `granularity`, `model`, `provider`, `budget`,
+        `attribute`, `order_by`, `percentiles`, `limit` and `offset`
+        parameters as the main usage query (including
+        `group_by=attr:<name>`).
       operationId: queryMyUsage
       parameters:
         - $ref: "#/components/parameters/Tenant"
@@ -860,6 +885,96 @@ paths:
         "403":
           $ref: "#/components/responses/MissingTenant"
 
+  /api/v1/utilization:
+    get:
+      tags: [Utilization]
+      summary: Every budget's current-period utilization (admin)
+      description: |
+        The utilization projection as a collection: every budget in the
+        tenant, each with its current-period allocation vs consumption —
+        the same projection as `GET /budgets/{id}/utilization`, budget
+        set resolved as "all of them" instead of by id. Paginated like
+        the budget listing it projects.
+      operationId: listUtilization
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Page size; defaults to 100.
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Page offset.
+      responses:
+        "200":
+          description: One utilization per budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  total:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BudgetUtilization"
+        "403":
+          $ref: "#/components/responses/MissingTenant"
+        "500":
+          $ref: "#/components/responses/Internal"
+
+  /api/v1/my/utilization:
+    get:
+      tags: [Utilization]
+      summary: The budgets governing the caller, with allocation vs consumption
+      description: |
+        The self-scoped utilization view: every budget whose policies
+        match the caller's identity, each with its current-period
+        allocation vs consumption, plus `my_spent` — the caller's own
+        charges within the budget's current period, which on a shared
+        budget is the difference between "the pot is running out" and "I
+        am draining it". No admin role: the forwarded identity is the
+        only authorization basis. Empty items is a real answer — no
+        budget governs the caller, so admission reads them as unlimited.
+
+        Identity scope: the full subject space admission matches —
+        `user` and `tenant` always; `group` when the proxy forwarded the
+        caller's groups (config `groupsHeader`, a comma-separated list,
+        default `X-MaaS-Group`); `organization` when forwarded (config
+        `organizationHeader`, default `X-MaaS-Organization-ID`). A
+        missing forwarded identity is a 400, never a silent widening.
+      operationId: queryMyUtilization
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+      responses:
+        "200":
+          description: One utilization per governing budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BudgetUtilization"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/MissingTenant"
+        "500":
+          $ref: "#/components/responses/Internal"
+
   /api/v1/events:
     post:
       tags: [Events]
@@ -918,6 +1033,9 @@ paths:
                       cache_read_tokens: 20
                       cache_write_tokens: 5
                       reasoning_tokens: 30
+                    attributes:
+                      subscription: gold
+                      region: eu
       responses:
         "204":
           description: Ingested and accounted
@@ -1304,6 +1422,14 @@ components:
           type: integer
           format: int64
           description: Current-period charges, from the ledger.
+        my_spent:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            The caller's own charges within the current period — present
+            only in the self-scoped view (/my/utilization), where spent
+            is everyone's spend on a shared budget. Absent elsewhere.
         remaining:
           type: integer
           format: int64
@@ -1522,7 +1648,7 @@ components:
               description: Organization the user belongs to.
             tenant:
               type: string
-              description: Must match the authenticated tenant, or the event is rejected.
+              description: The event's tenant — the scope all accounting, balances, and admission keys resolve under.
         resource:
           type: object
           additionalProperties:
@@ -1541,3 +1667,14 @@ components:
             `output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
             `reasoning_tokens`) multiplied by the matched rate item's
             costs to compute the BU charge.
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            Arbitrary event attributes (e.g. `subscription`, `region`) —
+            query-only dimensions: filterable via the repeatable
+            `attribute=<name>==<value>` query parameter and groupable via
+            `group_by=attr:<name>`. Never matched against rates, never
+            admission-keyed, never charged: attributes do not influence
+            enforcement in any way.

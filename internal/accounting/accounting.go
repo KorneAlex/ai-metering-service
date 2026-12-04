@@ -107,7 +107,8 @@ func ResolveCharges(ctx context.Context, s store.Store, kv store.KeyStore, tenan
 		if a.OverageRateItem != nil {
 			balanceKey := admission.BuildBalanceKey(tenantID, a.Policy.Spec.BudgetRef)
 			if raw, err := kv.GetKey(ctx, tenantID, balanceKey); err == nil {
-				if bal, _ := strconv.ParseInt(raw, 10, 64); bal <= 0 {
+				bal, _ := strconv.ParseInt(raw, 10, 64)
+				if admission.StateForBalance(bal, a.Policy.Spec.Overage) == admission.StateOver {
 					rateItem = *a.OverageRateItem
 					rateRef = a.Policy.Spec.Overage.RateRef
 				}

@@ -1534,3 +1534,187 @@ func TestUsageCostBreakdown(t *testing.T) {
 		}
 	}
 }
+
+// Overage rate application: when a budget is exhausted and its policy
+// specifies an overage rate_ref, subsequent events are priced with the
+// overage rate automatically. The rate_ref per charge row records which
+// rate was used, and group_by=rate splits spend into normal vs overage.
+func TestOverageRateApplication(t *testing.T) {
+	cleanup()
+
+	// Normal rate: input_tokens=2, output_tokens=10
+	normalRate := map[string]any{
+		"name": "e2e-overage-normal-rate",
+		"items": []map[string]any{{
+			"resource": map[string]string{},
+			"costs":    map[string]int64{"input_tokens": 2, "output_tokens": 10},
+		}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", normalRate)
+	requireStatus(t, resp, http.StatusCreated)
+	var normalCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &normalCreated)
+	normalRateID := normalCreated["metadata"].(map[string]any)["id"].(string)
+
+	// Overage rate: double the normal rate
+	overageRate := map[string]any{
+		"name": "e2e-overage-overage-rate",
+		"items": []map[string]any{{
+			"resource": map[string]string{},
+			"costs":    map[string]int64{"input_tokens": 4, "output_tokens": 20},
+		}},
+	}
+	resp = doRequest(t, "POST", "/api/v1/rates", overageRate)
+	requireStatus(t, resp, http.StatusCreated)
+	var overageCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &overageCreated)
+	overageRateID := overageCreated["metadata"].(map[string]any)["id"].(string)
+
+	// Budget with a small limit: 500 BU. First event will cost 400 BU
+	// (100*2 + 20*10), leaving 100. Second event costs 400 again, pushing
+	// to -300 — overage. Third event sees the negative balance and uses
+	// the overage rate.
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-overage-budget", "limit": 500,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	// Soft overage policy with the overage rate.
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   normalRateID,
+		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
+		"overage":    map[string]any{"type": "soft", "rate_ref": overageRateID},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	ingest := func(id string, inputTokens, outputTokens int64) {
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"request_id": id,
+				"identity":   map[string]any{"user": "alice", "tenant": tenant},
+				"resource":   map[string]string{"model": "e2e-overage-model"},
+				"usage":      map[string]int64{"input_tokens": inputTokens, "output_tokens": outputTokens},
+			},
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+
+	// Event 1: 100*2 + 20*10 = 400 BU at normal rate. Balance: 500-400 = 100.
+	ingest("evt-overage-1", 100, 20)
+	// Event 2: 100*2 + 20*10 = 400 BU at normal rate. Balance: 100-400 = -300.
+	// (the event that sees positive balance still uses normal rate)
+	ingest("evt-overage-2", 100, 20)
+	// Event 3: balance is -300 (<=0), overage rate kicks in.
+	// 100*4 + 20*20 = 800 BU at overage rate.
+	ingest("evt-overage-3", 100, 20)
+
+	// --- group_by=rate: two groups, one per rate used.
+	t.Run("group_by_rate", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&group_by=rate", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+
+		data := result["data"].([]any)
+		groups := map[string]map[string]any{}
+		for _, row := range data {
+			bucket := row.(map[string]any)
+			rateRef := bucket["dimensions"].(map[string]any)["rate"].(string)
+			groups[rateRef] = bucket
+		}
+
+		normalGroup, hasNormal := groups[normalRateID]
+		overageGroup, hasOverage := groups[overageRateID]
+		if !hasNormal || !hasOverage {
+			t.Fatalf("expected groups for both normal (%s) and overage (%s) rates, got keys: %v",
+				normalRateID, overageRateID, groups)
+		}
+
+		// Normal rate: 2 events, each 400 BU = 800 total.
+		if got := int64(normalGroup["requests"].(float64)); got != 2 {
+			t.Errorf("normal rate requests: got %d, want 2", got)
+		}
+		if got := int64(normalGroup["bu_cost"].(float64)); got != 800 {
+			t.Errorf("normal rate bu_cost: got %d, want 800", got)
+		}
+
+		// Overage rate: 1 event, 800 BU (double the normal rate).
+		if got := int64(overageGroup["requests"].(float64)); got != 1 {
+			t.Errorf("overage rate requests: got %d, want 1", got)
+		}
+		if got := int64(overageGroup["bu_cost"].(float64)); got != 800 {
+			t.Errorf("overage rate bu_cost: got %d, want 800", got)
+		}
+
+		// Breakdown on the overage group: input=400 (100*4), output=400 (20*20).
+		bd := overageGroup["bu_cost_breakdown"].(map[string]any)
+		if got := int64(bd["input_tokens"].(float64)); got != 400 {
+			t.Errorf("overage breakdown input_tokens: got %d, want 400", got)
+		}
+		if got := int64(bd["output_tokens"].(float64)); got != 400 {
+			t.Errorf("overage breakdown output_tokens: got %d, want 400", got)
+		}
+
+		t.Logf("normal rate %s: 2 requests, 800 BU; overage rate %s: 1 request, 800 BU",
+			normalRateID, overageRateID)
+	})
+
+	// --- group_by=rate,budget: rates compose with the budget dimension.
+	t.Run("group_by_rate_budget", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&group_by=rate,budget", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+
+		data := result["data"].([]any)
+		// All events charged the same budget, so we get 2 groups:
+		// (normal rate, budget) and (overage rate, budget).
+		if len(data) < 2 {
+			t.Fatalf("expected at least 2 groups for rate×budget, got %d", len(data))
+		}
+
+		var totalCost int64
+		for _, row := range data {
+			bucket := row.(map[string]any)
+			totalCost += int64(bucket["bu_cost"].(float64))
+		}
+		// 800 (normal) + 800 (overage) = 1600 total.
+		if totalCost != 1600 {
+			t.Errorf("rate×budget total bu_cost: got %d, want 1600", totalCost)
+		}
+	})
+
+	// --- Flat query: total cost is 800 + 800 = 1600 BU.
+	t.Run("flat_total", func(t *testing.T) {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+
+		data := result["data"].([]any)
+		if len(data) != 1 {
+			t.Fatalf("expected 1 flat row, got %d", len(data))
+		}
+		row := data[0].(map[string]any)
+		if got := int64(row["requests"].(float64)); got != 3 {
+			t.Errorf("flat requests: got %d, want 3", got)
+		}
+		if got := int64(row["bu_cost"].(float64)); got != 1600 {
+			t.Errorf("flat bu_cost: got %d, want 1600", got)
+		}
+	})
+}

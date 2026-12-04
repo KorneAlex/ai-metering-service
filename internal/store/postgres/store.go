@@ -956,10 +956,10 @@ func buildUsageQueryPlan(query *api.UsageQuery) (*usageQueryPlan, error) {
 	// per-event dimensions, which partition). The LEFT JOIN keeps events
 	// with no charges visible as an empty-budget group: the
 	// unmetered-traffic view.
-	budgetDim := false
+	chargeDim := false
 	for _, dim := range query.GroupBy {
-		if dim == "budget" {
-			budgetDim = true
+		if dim == "budget" || dim == "rate" {
+			chargeDim = true
 		}
 	}
 
@@ -984,7 +984,7 @@ func buildUsageQueryPlan(query *api.UsageQuery) (*usageQueryPlan, error) {
 		to:             to,
 		granularity:    granularity,
 		bucketExpr:     bucketExpr,
-		byCharge:       budgetDim || query.Budget != "",
+		byCharge:       chargeDim || query.Budget != "",
 		percentileCols: percentileCols,
 		groupBy:        query.GroupBy,
 		orderBy:        query.OrderBy,
@@ -1394,9 +1394,9 @@ func dimensionExpr(dim string) string {
 	case "region":
 		return "COALESCE(resource->>'region', '')"
 	case "budget":
-		// Only valid when the charge join is active (group_by containing
-		// budget switches it on); empty marks events with no charges.
 		return "COALESCE(c.budget_ref, '')"
+	case "rate":
+		return "COALESCE(c.rate_ref, '')"
 	default:
 		return "COALESCE(resource->>'" + dim + "', '')"
 	}

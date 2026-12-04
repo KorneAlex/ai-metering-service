@@ -590,7 +590,7 @@ paths:
             type: string
           description: |
             Comma-separated dimensions to group by: `model`, `provider`,
-            `user`, `group`, `org`, `budget`. Omit for flat totals.
+            `user`, `group`, `org`, `budget`, `rate`. Omit for flat totals.
 
             Any resource key the events carry can be grouped by (the
             resource is stored as open-ended JSONB) — not just the listed
@@ -613,6 +613,12 @@ paths:
             partition. Events that resolved no charges (no policy matched,
             or no rate item covered the resource) appear in an empty
             `budget` group — the unmetered-traffic view.
+
+            `rate` groups by the rate table that priced each charge —
+            splits spend into normal-rate vs overage-rate buckets. Like
+            `budget`, this is a per-charge dimension: an event charged to
+            two budgets with different rates appears in both groups.
+            Events with no charges group under the empty string.
         - name: granularity
           in: query
           required: false
@@ -797,9 +803,9 @@ paths:
           schema:
             type: string
           description: |
-            Comma-separated dimensions; `model`, `provider`, and `budget`
-            only — the identity dimensions (`user`, `group`, `org`) are
-            rejected.
+            Comma-separated dimensions; `model`, `provider`, `budget`,
+            and `rate` only — the identity dimensions (`user`, `group`,
+            `org`) are rejected.
         - name: granularity
           in: query
           required: false

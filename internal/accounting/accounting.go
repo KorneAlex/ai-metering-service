@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
@@ -19,6 +20,11 @@ import (
 type Applicable struct {
 	Policy   api.BudgetPolicyResource
 	RateItem api.RateItem
+	// OverageRateItem is the overage rate's match for this resource — nil
+	// when the policy has no overage rate_ref or the overage rate doesn't
+	// cover the resource. When non-nil and the budget is in overage,
+	// ResolveCharges uses this item instead of RateItem.
+	OverageRateItem *api.RateItem
 	// AdmissionKeys holds the admission flag keys for every identity object
 	// the policy's subjects matched, combined with the resource. Key names
 	// only — values are derived later, from balances.
@@ -52,11 +58,17 @@ func ResolveApplicable(ctx context.Context, s store.Store, tenantID string, iden
 			keys = append(keys, admission.BuildAdmissionKey(tenantID, subject, resource))
 		}
 
-		applicable = append(applicable, Applicable{
+		a := Applicable{
 			Policy:        policy,
 			RateItem:      item,
 			AdmissionKeys: keys,
-		})
+		}
+		if len(entry.OverageItems) > 0 {
+			if oi, ok := MatchRateItem(entry.OverageItems, resource); ok {
+				a.OverageRateItem = &oi
+			}
+		}
+		applicable = append(applicable, a)
 	}
 
 	return applicable, nil
@@ -65,14 +77,16 @@ func ResolveApplicable(ctx context.Context, s store.Store, tenantID string, iden
 // ResolvedCharge is an Applicable policy plus the BU cost the event's usage
 // incurs under its rate item, with the per-dimension partials that sum to
 // it — the composition of the cost, frozen at the rate in effect at charge
-// time.
+// time. RateRef records which rate priced the charge: the policy's normal
+// rate_ref, or its overage rate_ref when the budget was in overage.
 type ResolvedCharge struct {
 	Applicable
 	BUCost    int64
 	Breakdown map[string]int64
+	RateRef   string
 }
 
-func ResolveCharges(ctx context.Context, s store.Store, tenantID string, event *api.CloudEvent) ([]ResolvedCharge, error) {
+func ResolveCharges(ctx context.Context, s store.Store, kv store.KeyStore, tenantID string, event *api.CloudEvent) ([]ResolvedCharge, error) {
 	identity := api.Identity{
 		User:         event.Data.Identity.User,
 		Groups:       event.Data.Identity.Groups,
@@ -87,11 +101,25 @@ func ResolveCharges(ctx context.Context, s store.Store, tenantID string, event *
 
 	var charges []ResolvedCharge
 	for _, a := range applicable {
-		cost, breakdown := ComputeBUCost(event.Data.Usage, a.RateItem.Costs)
+		rateItem := a.RateItem
+		rateRef := a.Policy.Spec.RateRef
+
+		if a.OverageRateItem != nil {
+			balanceKey := admission.BuildBalanceKey(tenantID, a.Policy.Spec.BudgetRef)
+			if raw, err := kv.GetKey(ctx, tenantID, balanceKey); err == nil {
+				if bal, _ := strconv.ParseInt(raw, 10, 64); bal <= 0 {
+					rateItem = *a.OverageRateItem
+					rateRef = a.Policy.Spec.Overage.RateRef
+				}
+			}
+		}
+
+		cost, breakdown := ComputeBUCost(event.Data.Usage, rateItem.Costs)
 		charges = append(charges, ResolvedCharge{
 			Applicable: a,
 			BUCost:     cost,
 			Breakdown:  breakdown,
+			RateRef:    rateRef,
 		})
 	}
 

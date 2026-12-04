@@ -108,6 +108,7 @@ CREATE TABLE usage_charges (
     id                 BIGSERIAL PRIMARY KEY,
     usage_id           BIGINT NOT NULL REFERENCES usage(id) ON DELETE CASCADE,
     budget_ref         TEXT NOT NULL,
+    rate_ref           TEXT NOT NULL DEFAULT '',
     bu_cost            BIGINT NOT NULL,
     bu_cost_breakdown  JSONB NOT NULL DEFAULT '{}',
     UNIQUE (usage_id, budget_ref)
@@ -148,3 +149,7 @@ ALTER TABLE usage ADD COLUMN IF NOT EXISTS attributes JSONB NOT NULL DEFAULT '{}
 -- Incremental migration for existing deployments: per-dimension cost
 -- partials frozen at charge time (bu_cost is the sum of these values).
 ALTER TABLE usage_charges ADD COLUMN IF NOT EXISTS bu_cost_breakdown JSONB NOT NULL DEFAULT '{}';
+
+-- Incremental migration: which rate table priced each charge — the normal
+-- rate or the overage rate, so the switch is visible per charge row.
+ALTER TABLE usage_charges ADD COLUMN IF NOT EXISTS rate_ref TEXT NOT NULL DEFAULT '';

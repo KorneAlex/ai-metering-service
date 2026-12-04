@@ -20,17 +20,41 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) FindPoliciesWithRates(ctx context.Context, tenantID string, identity api.Identity) ([]api.PolicyWithRates, error) {
-	// Join the policies with their rates, the way the single-query
-	// resolution does; a missing rate errors like the real LEFT JOIN path.
 	var resolved []api.PolicyWithRates
 	for _, policy := range f.policies {
 		rate, ok := f.rates[policy.Spec.RateRef]
 		if !ok {
 			return nil, fmt.Errorf("get rate %s: rate does not resolve", policy.Spec.RateRef)
 		}
-		resolved = append(resolved, api.PolicyWithRates{Policy: policy, Items: rate.Spec.Items})
+		entry := api.PolicyWithRates{Policy: policy, Items: rate.Spec.Items}
+		if policy.Spec.Overage != nil && policy.Spec.Overage.RateRef != "" {
+			if ovr, ok := f.rates[policy.Spec.Overage.RateRef]; ok {
+				entry.OverageItems = ovr.Spec.Items
+			}
+		}
+		resolved = append(resolved, entry)
 	}
 	return resolved, nil
+}
+
+// fakeKVStore implements store.KeyStore for testing overage rate selection.
+type fakeKVStore struct {
+	balances map[string]int64
+}
+
+func (f *fakeKVStore) SetKey(ctx context.Context, tenantID, key, value string) error { return nil }
+func (f *fakeKVStore) DeleteKey(ctx context.Context, tenantID, key string) error     { return nil }
+func (f *fakeKVStore) DecrKey(ctx context.Context, tenantID, key string, value int64) (int64, error) {
+	return 0, nil
+}
+func (f *fakeKVStore) GetKey(ctx context.Context, tenantID, key string) (string, error) {
+	if f.balances == nil {
+		return "", store.ErrKeyNotFound
+	}
+	if v, ok := f.balances[key]; ok {
+		return fmt.Sprintf("%d", v), nil
+	}
+	return "", store.ErrKeyNotFound
 }
 
 func policy(id, budgetRef, rateRef string, subjects ...api.Subject) api.BudgetPolicyResource {
@@ -111,7 +135,7 @@ func tenantKey(kind, name string, resource map[string]string) string {
 
 func TestResolveCharges_NoPolicies(t *testing.T) {
 	s := &fakeStore{rates: map[string]*api.RateResource{}}
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10}))
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -134,7 +158,7 @@ func TestResolveCharges_SingleTenantPolicy(t *testing.T) {
 	}
 	event := usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10, "output_tokens": 4})
 
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", event)
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -157,7 +181,7 @@ func TestResolveCharges_RateDoesNotResolve(t *testing.T) {
 		},
 		rates: map[string]*api.RateResource{},
 	}
-	if _, err := ResolveCharges(context.Background(), s, "acme-corp", usageEvent("alice", nil, "", "claude", nil)); err == nil {
+	if _, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", usageEvent("alice", nil, "", "claude", nil)); err == nil {
 		t.Fatal("expected an error for an unresolvable rate_ref")
 	}
 }
@@ -176,7 +200,7 @@ func TestResolveCharges_RateItemMismatchSkipsCharge(t *testing.T) {
 			}),
 		},
 	}
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10}))
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -206,7 +230,7 @@ func TestResolveCharges_MultiplePoliciesChargedIndependently(t *testing.T) {
 	}
 	event := usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10, "output_tokens": 4})
 
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", event)
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -253,7 +277,7 @@ func TestResolveCharges_MixedSubjectsPartialMatch(t *testing.T) {
 	}
 	event := usageEvent("alice", []string{"engineering"}, "", "claude", map[string]int64{"input_tokens": 7})
 
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", event)
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -285,7 +309,7 @@ func TestResolveCharges_GroupAndOrgPolicies(t *testing.T) {
 	}
 	event := usageEvent("alice", []string{"engineering"}, "research", "claude", map[string]int64{"input_tokens": 5})
 
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", event)
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -319,12 +343,115 @@ func TestResolveCharges_CatchAllVsExactRateItem(t *testing.T) {
 			),
 		},
 	}
-	charges, err := ResolveCharges(context.Background(), s, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 1}))
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 1}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(charges) != 1 || charges[0].BUCost != 100 {
 		t.Fatalf("expected the exact item to price the charge at 100, got %+v", charges)
+	}
+}
+
+// --- Overage rate selection ---
+
+func TestResolveCharges_OverageRateAppliedWhenBudgetExhausted(t *testing.T) {
+	overagePolicy := policy("p1", "budget-1", "rate-normal", api.Subject{Kind: api.SubjectKindTenant, Name: "acme-corp"})
+	overagePolicy.Spec.Overage = &api.OverageConfig{Type: "soft", RateRef: "rate-overage"}
+
+	s := &fakeStore{
+		policies: []api.BudgetPolicyResource{overagePolicy},
+		rates: map[string]*api.RateResource{
+			"rate-normal":  rate("rate-normal", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 10, "output_tokens": 50}}),
+			"rate-overage": rate("rate-overage", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 20, "output_tokens": 100}}),
+		},
+	}
+	event := usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 5, "output_tokens": 2})
+
+	// Budget has remaining balance — normal rate applies.
+	kv := &fakeKVStore{balances: map[string]int64{
+		"ai-metering:acme-corp:balance:budget-1": 1000,
+	}}
+	charges, err := ResolveCharges(context.Background(), s, kv, "acme-corp", event)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	normalCost := int64(5*10 + 2*50)
+	if charges[0].BUCost != normalCost {
+		t.Fatalf("expected normal cost %d, got %d", normalCost, charges[0].BUCost)
+	}
+	if charges[0].RateRef != "rate-normal" {
+		t.Fatalf("expected rate_ref rate-normal, got %s", charges[0].RateRef)
+	}
+
+	// Budget exhausted — overage rate applies.
+	kv.balances["ai-metering:acme-corp:balance:budget-1"] = -500
+	charges, err = ResolveCharges(context.Background(), s, kv, "acme-corp", event)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	overageCost := int64(5*20 + 2*100)
+	if charges[0].BUCost != overageCost {
+		t.Fatalf("expected overage cost %d, got %d", overageCost, charges[0].BUCost)
+	}
+	if charges[0].RateRef != "rate-overage" {
+		t.Fatalf("expected rate_ref rate-overage, got %s", charges[0].RateRef)
+	}
+
+	// Budget exactly at zero — overage rate applies (zero is exhausted).
+	kv.balances["ai-metering:acme-corp:balance:budget-1"] = 0
+	charges, err = ResolveCharges(context.Background(), s, kv, "acme-corp", event)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charges[0].BUCost != overageCost {
+		t.Fatalf("at zero balance expected overage cost %d, got %d", overageCost, charges[0].BUCost)
+	}
+}
+
+func TestResolveCharges_NoOverageRateUsesNormalRate(t *testing.T) {
+	// Policy has soft overage but no overage rate_ref — normal rate applies
+	// even when the budget is exhausted.
+	overagePolicy := policy("p1", "budget-1", "rate-normal", api.Subject{Kind: api.SubjectKindTenant, Name: "acme-corp"})
+	overagePolicy.Spec.Overage = &api.OverageConfig{Type: "soft"}
+
+	s := &fakeStore{
+		policies: []api.BudgetPolicyResource{overagePolicy},
+		rates: map[string]*api.RateResource{
+			"rate-normal": rate("rate-normal", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 10}}),
+		},
+	}
+	kv := &fakeKVStore{balances: map[string]int64{
+		"ai-metering:acme-corp:balance:budget-1": -500,
+	}}
+	charges, err := ResolveCharges(context.Background(), s, kv, "acme-corp",
+		usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 5}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charges[0].BUCost != 50 {
+		t.Fatalf("expected normal cost 50, got %d", charges[0].BUCost)
+	}
+	if charges[0].RateRef != "rate-normal" {
+		t.Fatalf("expected rate_ref rate-normal, got %s", charges[0].RateRef)
+	}
+}
+
+func TestResolveCharges_RateRefTracked(t *testing.T) {
+	s := &fakeStore{
+		policies: []api.BudgetPolicyResource{
+			policy("p1", "budget-1", "rate-1", api.Subject{Kind: api.SubjectKindTenant, Name: "acme-corp"}),
+		},
+		rates: map[string]*api.RateResource{
+			"rate-1": rate("rate-1", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 1}}),
+		},
+	}
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp",
+		usageEvent("alice", nil, "", "claude", map[string]int64{"input_tokens": 10}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charges[0].RateRef != "rate-1" {
+		t.Fatalf("expected rate_ref rate-1, got %s", charges[0].RateRef)
 	}
 }
 

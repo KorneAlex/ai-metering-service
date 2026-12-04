@@ -564,9 +564,11 @@ func (s *PGStore) FindPoliciesWithRates(ctx context.Context, tenantID string, id
 	// NULL join ("rate does not resolve") rather than a cast error that
 	// would break every policy in the tenant.
 	q := `SELECT p.id, p.tenant_id, p.budget_ref, p.rate_ref, p.subjects, p.overage,
-	             p.deduct_overage, p.created_at, p.updated_at, r.items
+	             p.deduct_overage, p.created_at, p.updated_at, r.items,
+	             ovr.items AS overage_items
 	      FROM budget_policies p
 	      LEFT JOIN rates r ON r.tenant_id = p.tenant_id AND r.id::text = p.rate_ref
+	      LEFT JOIN rates ovr ON ovr.tenant_id = p.tenant_id AND ovr.id::text = (p.overage->>'rate_ref')
 	      WHERE p.tenant_id = $1 AND (` + strings.Join(conditions, " OR ") + `)
 	      ORDER BY p.created_at, p.id`
 
@@ -579,11 +581,12 @@ func (s *PGStore) FindPoliciesWithRates(ctx context.Context, tenantID string, id
 	var resolved []api.PolicyWithRates
 	for rows.Next() {
 		var p api.BudgetPolicyResource
-		var subjectsJSON, overageJSON, itemsJSON []byte
+		var subjectsJSON, overageJSON, itemsJSON, overageItemsJSON []byte
 		if err := rows.Scan(&p.Metadata.ID, &p.Metadata.TenantID,
 			&p.Spec.BudgetRef, &p.Spec.RateRef,
 			&subjectsJSON, &overageJSON, &p.Spec.DeductOverage,
-			&p.Metadata.CreatedAt, &p.Metadata.UpdatedAt, &itemsJSON); err != nil {
+			&p.Metadata.CreatedAt, &p.Metadata.UpdatedAt, &itemsJSON,
+			&overageItemsJSON); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(subjectsJSON, &p.Spec.Subjects); err != nil {
@@ -602,7 +605,13 @@ func (s *PGStore) FindPoliciesWithRates(ctx context.Context, tenantID string, id
 		if err := json.Unmarshal(itemsJSON, &items); err != nil {
 			return nil, fmt.Errorf("unmarshal rate %s items: %w", p.Spec.RateRef, err)
 		}
-		resolved = append(resolved, api.PolicyWithRates{Policy: p, Items: items})
+		entry := api.PolicyWithRates{Policy: p, Items: items}
+		if overageItemsJSON != nil {
+			if err := json.Unmarshal(overageItemsJSON, &entry.OverageItems); err != nil {
+				return nil, fmt.Errorf("unmarshal overage rate items: %w", err)
+			}
+		}
+		resolved = append(resolved, entry)
 	}
 	return resolved, rows.Err()
 }
@@ -844,14 +853,13 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 	}
 
 	refs := make([]string, len(charges))
+	rateRefs := make([]string, len(charges))
 	costs := make([]int64, len(charges))
 	breakdowns := make([]string, len(charges))
 	for i, charge := range charges {
 		refs[i] = charge.BudgetRef
+		rateRefs[i] = charge.RateRef
 		costs[i] = charge.BUCost
-		// A nil breakdown marshals to JSON null, which the NOT NULL column
-		// rejects — normalize to the empty object, the same value a
-		// zero-cost charge carries.
 		breakdowns[i] = "{}"
 		if charge.BUCostBreakdown != nil {
 			b, err := json.Marshal(charge.BUCostBreakdown)
@@ -870,13 +878,13 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 		    DO UPDATE SET event_id = EXCLUDED.event_id
 		    RETURNING id
 		)
-		INSERT INTO usage_charges (usage_id, budget_ref, bu_cost, bu_cost_breakdown)
-		SELECT u.id, b.ref, b.cost, b.breakdown::jsonb
-		FROM u, unnest($9::text[], $10::bigint[], $11::text[]) AS b(ref, cost, breakdown)
+		INSERT INTO usage_charges (usage_id, budget_ref, rate_ref, bu_cost, bu_cost_breakdown)
+		SELECT u.id, b.ref, b.rate_ref, b.cost, b.breakdown::jsonb
+		FROM u, unnest($9::text[], $10::text[], $11::bigint[], $12::text[]) AS b(ref, rate_ref, cost, breakdown)
 		ON CONFLICT (usage_id, budget_ref) DO NOTHING
 		RETURNING budget_ref`,
 		record.TenantID, record.EventID, record.RequestID, record.Timestamp,
-		identity, resource, usage, attributes, pq.Array(refs), pq.Array(costs), pq.Array(breakdowns))
+		identity, resource, usage, attributes, pq.Array(refs), pq.Array(rateRefs), pq.Array(costs), pq.Array(breakdowns))
 	if err != nil {
 		return nil, err
 	}

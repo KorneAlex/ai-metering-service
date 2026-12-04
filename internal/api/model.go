@@ -80,8 +80,9 @@ type UtilizationPeriod struct {
 // single-round-trip result of policy resolution (budget_policies JOIN
 // rates), so per-event accounting does not pay a query per policy.
 type PolicyWithRates struct {
-	Policy BudgetPolicyResource
-	Items  []RateItem
+	Policy       BudgetPolicyResource
+	Items        []RateItem
+	OverageItems []RateItem
 }
 
 // CatalogRate is one catalog entry: pricing in integer BU per usage unit
@@ -199,10 +200,13 @@ type UsageRecord struct {
 // event was charged to and what it cost there. The (usage_id, budget_ref)
 // unique constraint is the per-charge idempotency marker. BUCostBreakdown holds
 // the per-dimension partials that sum to BUCost, frozen at charge time.
+// RateRef records which rate table priced the charge — the normal rate or
+// the overage rate, so the switch is visible per charge row.
 type UsageCharge struct {
-	UsageID   int64            `json:"usage_id"`
-	BudgetRef string           `json:"budget_ref"`
-	BUCost    int64            `json:"bu_cost"`
+	UsageID         int64            `json:"usage_id"`
+	BudgetRef       string           `json:"budget_ref"`
+	RateRef         string           `json:"rate_ref"`
+	BUCost          int64            `json:"bu_cost"`
 	BUCostBreakdown map[string]int64 `json:"bu_cost_breakdown,omitempty"`
 }
 

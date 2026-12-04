@@ -985,6 +985,10 @@ paths:
 
         The event carries facts, never prices — pricing happens here, so
         rate changes apply to the next event without any payload change.
+        When a budget is exhausted and its policy specifies an overage
+        `rate_ref`, subsequent events are priced with the overage rate
+        automatically; the per-charge `rate_ref` records which rate was
+        used.
       operationId: ingestEvent
       requestBody:
         required: true
@@ -1376,7 +1380,15 @@ components:
             exceeded.
         rate_ref:
           type: string
-          description: Optional rate table applied while in overage.
+          description: |
+            Optional rate table applied while in overage. When the
+            budget's balance reaches zero, subsequent events are priced
+            with this rate instead of the policy's normal `rate_ref` —
+            the switch is automatic and recorded per charge row
+            (`rate_ref` in the ledger), so usage queries can distinguish
+            normal-rate from overage-rate spend. Must resolve within the
+            tenant. When absent, the normal rate continues to apply in
+            overage.
 
     BudgetUtilization:
       type: object

@@ -63,10 +63,13 @@ func ResolveApplicable(ctx context.Context, s store.Store, tenantID string, iden
 }
 
 // ResolvedCharge is an Applicable policy plus the BU cost the event's usage
-// incurs under its rate item.
+// incurs under its rate item, with the per-dimension partials that sum to
+// it — the composition of the cost, frozen at the rate in effect at charge
+// time.
 type ResolvedCharge struct {
 	Applicable
-	BUCost int64
+	BUCost    int64
+	Breakdown map[string]int64
 }
 
 func ResolveCharges(ctx context.Context, s store.Store, tenantID string, event *api.CloudEvent) ([]ResolvedCharge, error) {
@@ -84,9 +87,11 @@ func ResolveCharges(ctx context.Context, s store.Store, tenantID string, event *
 
 	var charges []ResolvedCharge
 	for _, a := range applicable {
+		cost, breakdown := ComputeBUCost(event.Data.Usage, a.RateItem.Costs)
 		charges = append(charges, ResolvedCharge{
 			Applicable: a,
-			BUCost:     ComputeBUCost(event.Data.Usage, a.RateItem.Costs),
+			BUCost:     cost,
+			Breakdown:  breakdown,
 		})
 	}
 
@@ -158,13 +163,19 @@ func MatchRateItem(items []api.RateItem, resource map[string]string) (api.RateIt
 }
 
 // ComputeBUCost calculates cost_bu = sum(usage[key] * costs[key]) for all
-// keys present in the costs map.
-func ComputeBUCost(usage map[string]int64, costs map[string]int64) int64 {
+// keys present in the costs map, returning the total alongside the
+// per-dimension partials that sum to it — the breakdown is what the cost
+// is composed of, at the rate in effect right now; the total alone cannot
+// be decomposed later without guessing which rate applied.
+func ComputeBUCost(usage map[string]int64, costs map[string]int64) (int64, map[string]int64) {
 	var total int64
+	breakdown := make(map[string]int64, len(costs))
 	for key, rate := range costs {
 		if count, ok := usage[key]; ok {
-			total += count * rate
+			part := count * rate
+			total += part
+			breakdown[key] = part
 		}
 	}
-	return total
+	return total, breakdown
 }

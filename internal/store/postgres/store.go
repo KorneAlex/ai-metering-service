@@ -845,9 +845,21 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 
 	refs := make([]string, len(charges))
 	costs := make([]int64, len(charges))
+	breakdowns := make([]string, len(charges))
 	for i, charge := range charges {
 		refs[i] = charge.BudgetRef
 		costs[i] = charge.BUCost
+		// A nil breakdown marshals to JSON null, which the NOT NULL column
+		// rejects — normalize to the empty object, the same value a
+		// zero-cost charge carries.
+		breakdowns[i] = "{}"
+		if charge.BUCostBreakdown != nil {
+			b, err := json.Marshal(charge.BUCostBreakdown)
+			if err != nil {
+				return nil, err
+			}
+			breakdowns[i] = string(b)
+		}
 	}
 
 	rows, err := s.db.QueryContext(ctx,
@@ -858,13 +870,13 @@ func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, char
 		    DO UPDATE SET event_id = EXCLUDED.event_id
 		    RETURNING id
 		)
-		INSERT INTO usage_charges (usage_id, budget_ref, bu_cost)
-		SELECT u.id, b.ref, b.cost
-		FROM u, unnest($9::text[], $10::bigint[]) AS b(ref, cost)
+		INSERT INTO usage_charges (usage_id, budget_ref, bu_cost, bu_cost_breakdown)
+		SELECT u.id, b.ref, b.cost, b.breakdown::jsonb
+		FROM u, unnest($9::text[], $10::bigint[], $11::text[]) AS b(ref, cost, breakdown)
 		ON CONFLICT (usage_id, budget_ref) DO NOTHING
 		RETURNING budget_ref`,
 		record.TenantID, record.EventID, record.RequestID, record.Timestamp,
-		identity, resource, usage, attributes, pq.Array(refs), pq.Array(costs))
+		identity, resource, usage, attributes, pq.Array(refs), pq.Array(costs), pq.Array(breakdowns))
 	if err != nil {
 		return nil, err
 	}
@@ -987,9 +999,9 @@ func (p *usageQueryPlan) innerSelect() []string {
 	}
 	inner = append(inner, "u.usage")
 	if p.byCharge {
-		inner = append(inner, "COALESCE(c.bu_cost, 0) AS bu_cost")
+		inner = append(inner, "COALESCE(c.bu_cost, 0) AS bu_cost", "c.bu_cost_breakdown")
 	} else {
-		inner = append(inner, "COALESCE(c.cost, 0) AS bu_cost")
+		inner = append(inner, "COALESCE(c.cost, 0) AS bu_cost", "c.breakdown AS bu_cost_breakdown")
 	}
 	return inner
 }
@@ -1018,6 +1030,11 @@ func (p *usageQueryPlan) outerSelect() []string {
 		"count(*) AS requests",
 		"jsonb_sum_agg(usage) AS usage_agg",
 		"sum(bu_cost) AS bu_cost",
+		// The spend decomposed per cost dimension: the per-event (or
+		// per-charge, under the budget dimension) breakdowns frozen at
+		// charge time, summed over the group. NULL rows (unmetered
+		// events) leave the aggregate at its '{}' init.
+		"jsonb_sum_agg(bu_cost_breakdown) AS bu_cost_breakdown",
 		// The group count before the limit truncates rows — a window
 		// function, so it rides the same scan (a separate COUNT would run
 		// the whole aggregation twice). Window functions evaluate before
@@ -1040,7 +1057,8 @@ func (p *usageQueryPlan) fromClause() string {
 		return " FROM usage u LEFT JOIN usage_charges c ON c.usage_id = u.id"
 	}
 	return " FROM usage u" +
-		" LEFT JOIN (SELECT usage_id, sum(bu_cost) AS cost FROM usage_charges GROUP BY usage_id) c" +
+		" LEFT JOIN (SELECT usage_id, sum(bu_cost) AS cost, jsonb_sum_agg(bu_cost_breakdown) AS breakdown" +
+		" FROM usage_charges GROUP BY usage_id) c" +
 		" ON c.usage_id = u.id"
 }
 
@@ -1131,6 +1149,7 @@ func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int
 	for rows.Next() {
 		var b api.UsageBucket
 		var usageJSON []byte
+		var breakdownJSON []byte
 		pctValues := make([]float64, len(p.percentileCols))
 
 		scanArgs := make([]any, 0)
@@ -1142,7 +1161,7 @@ func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int
 			var dim string
 			scanArgs = append(scanArgs, &dim)
 		}
-		scanArgs = append(scanArgs, &b.Requests, &usageJSON, &b.BUCost, &total)
+		scanArgs = append(scanArgs, &b.Requests, &usageJSON, &b.BUCost, &breakdownJSON, &total)
 		for i := range pctValues {
 			scanArgs = append(scanArgs, &pctValues[i])
 		}
@@ -1170,6 +1189,17 @@ func scanUsageBuckets(rows *sql.Rows, p *usageQueryPlan) ([]api.UsageBucket, int
 		}
 		if err := json.Unmarshal(usageJSON, &b.Usage); err != nil {
 			return nil, 0, err
+		}
+		// The breakdown is absent (not {}) when the group aggregated only
+		// unmetered events — omitempty keeps the field out of the response.
+		if len(breakdownJSON) > 0 {
+			var breakdown map[string]int64
+			if err := json.Unmarshal(breakdownJSON, &breakdown); err != nil {
+				return nil, 0, err
+			}
+			if len(breakdown) > 0 {
+				b.BUCostBreakdown = breakdown
+			}
 		}
 		data = append(data, b)
 	}

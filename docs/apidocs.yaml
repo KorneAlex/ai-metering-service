@@ -856,21 +856,6 @@ paths:
             is of per-request charges to that budget. Small buckets make
             noisy percentiles: a p95 over a handful of requests is an
             order statistic, not a distribution.
-        - name: percentiles
-          in: query
-          required: false
-          schema:
-            type: string
-          description: |
-            Comma-separated percentiles of the per-request `bu_cost`
-            distribution to include in each bucket/group, from the closed
-            set `p50`, `p90`, `p95`, `p99` (e.g. `percentiles=p50,p95`).
-            Composes with `group_by` and `granularity` — each bucket or
-            group gets its own distribution; the flat query returns one
-            over the whole window. With `group_by=budget` the distribution
-            is of per-request charges to that budget. Small buckets make
-            noisy percentiles: a p95 over a handful of requests is an
-            order statistic, not a distribution.
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -1586,6 +1571,19 @@ components:
           type: integer
           format: int64
           description: Total BU charged in this bucket/group.
+        bu_cost_breakdown:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+          description: |
+            The bucket's spend decomposed per cost dimension — the
+            per-dimension partials frozen at each event's charge time,
+            summed over the bucket (e.g.
+            `{"input_tokens": 3000, "output_tokens": 2400}`). The
+            composition of `bu_cost`: exact across rate changes, unlike a
+            client-side `rate × usage` recomputation. Absent when nothing
+            in the bucket was charged.
         percentiles:
           type: object
           additionalProperties:

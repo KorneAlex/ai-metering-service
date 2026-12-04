@@ -197,11 +197,13 @@ type UsageRecord struct {
 
 // UsageCharge is one row of the usage_charges table: the budget a usage
 // event was charged to and what it cost there. The (usage_id, budget_ref)
-// unique constraint is the per-charge idempotency marker.
+// unique constraint is the per-charge idempotency marker. BUCostBreakdown holds
+// the per-dimension partials that sum to BUCost, frozen at charge time.
 type UsageCharge struct {
-	UsageID   int64  `json:"usage_id"`
-	BudgetRef string `json:"budget_ref"`
-	BUCost    int64  `json:"bu_cost"`
+	UsageID   int64            `json:"usage_id"`
+	BudgetRef string           `json:"budget_ref"`
+	BUCost    int64            `json:"bu_cost"`
+	BUCostBreakdown map[string]int64 `json:"bu_cost_breakdown,omitempty"`
 }
 
 type Identity struct {

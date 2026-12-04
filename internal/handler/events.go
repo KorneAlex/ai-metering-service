@@ -182,6 +182,7 @@ func (h *EventsHandler) settleUsage(ctx context.Context, tenantID string, event 
 		usageCharges[i] = api.UsageCharge{
 			BudgetRef: charge.Policy.Spec.BudgetRef,
 			BUCost:    charge.BUCost,
+			BUCostBreakdown: charge.Breakdown,
 		}
 	}
 

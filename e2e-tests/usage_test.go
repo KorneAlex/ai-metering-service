@@ -1395,3 +1395,142 @@ func TestUtilizationCollections(t *testing.T) {
 	requireStatus(t, resp, http.StatusBadRequest)
 	resp.Body.Close()
 }
+
+// The per-dimension cost breakdown: bu_cost's composition, frozen at
+// charge time and aggregated into the usage buckets — exact across rate
+// changes, unlike recomputing usage × current rate client-side.
+func TestUsageCostBreakdown(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name": "e2e-breakdown-rate",
+		"items": []map[string]any{{"resource": map[string]string{"model": "e2e-bd-model"},
+			"costs": map[string]int64{"input_tokens": 3, "output_tokens": 15}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-breakdown-budget", "limit": 100000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	ingest := func(id, model string, usage map[string]int64) {
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"request_id": id,
+				"identity":   map[string]any{"user": "alice", "tenant": tenant},
+				"resource":   map[string]string{"model": model},
+				"usage":      usage,
+			},
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	// 100*3 + 20*15 = 600; then 50*3 = 150. Flat total 750, split
+	// input 450 / output 300. An unmetered model contributes usage but
+	// no cost and no breakdown.
+	ingest("evt-bd-1", "e2e-bd-model", map[string]int64{"input_tokens": 100, "output_tokens": 20})
+	ingest("evt-bd-2", "e2e-bd-model", map[string]int64{"input_tokens": 50})
+	ingest("evt-bd-3", "e2e-bd-unmetered", map[string]int64{"input_tokens": 999})
+
+	bucketFor := func(query, dimKey, dimValue string) map[string]any {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&"+query, nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+		for _, row := range result["data"].([]any) {
+			bucket := row.(map[string]any)
+			if bucket["dimensions"].(map[string]any)[dimKey] == dimValue {
+				return bucket
+			}
+		}
+		t.Fatalf("bucket %s=%s not found", dimKey, dimValue)
+		return nil
+	}
+
+	// --- Flat: the model's bucket carries the composed spend.
+	bucket := bucketFor("group_by=model", "model", "e2e-bd-model")
+	if got := bucket["bu_cost"].(float64); got != 750 {
+		t.Fatalf("bu_cost: got %v, want 750", got)
+	}
+	breakdown := bucket["bu_cost_breakdown"].(map[string]any)
+	if got := breakdown["input_tokens"].(float64); got != 450 {
+		t.Fatalf("breakdown input_tokens: got %v, want 450", got)
+	}
+	if got := breakdown["output_tokens"].(float64); got != 300 {
+		t.Fatalf("breakdown output_tokens: got %v, want 300", got)
+	}
+
+	// --- The unmetered model: usage present, cost 0, no breakdown field.
+	unmetered := bucketFor("group_by=model", "model", "e2e-bd-unmetered")
+	if got := unmetered["bu_cost"].(float64); got != 0 {
+		t.Fatalf("unmetered bu_cost: got %v, want 0", got)
+	}
+	if _, has := unmetered["bu_cost_breakdown"]; has {
+		t.Fatalf("unmetered bucket must not carry a breakdown: %v", unmetered)
+	}
+
+	// --- group_by=budget: per-charge breakdowns aggregate per budget
+	// group; the empty-budget (unmetered) group has none.
+	budgetBucket := bucketFor("group_by=budget", "budget", budgetID)
+	breakdown = budgetBucket["bu_cost_breakdown"].(map[string]any)
+	if got := breakdown["input_tokens"].(float64); got != 450 {
+		t.Fatalf("budget breakdown input_tokens: got %v, want 450", got)
+	}
+	if got := budgetBucket["bu_cost"].(float64); got != 750 {
+		t.Fatalf("budget bu_cost: got %v, want 750", got)
+	}
+	for _, row := range func() []any {
+		resp := doRequest(t, "GET", "/api/v1/usage?range=24h&group_by=budget", nil)
+		requireStatus(t, resp, http.StatusOK)
+		var result map[string]any
+		json.Unmarshal(readBody(t, resp), &result)
+		return result["data"].([]any)
+	}() {
+		b := row.(map[string]any)
+		if b["dimensions"].(map[string]any)["budget"] == "" {
+			if _, has := b["bu_cost_breakdown"]; has {
+				t.Fatalf("unmetered budget group must not carry a breakdown: %v", b)
+			}
+		}
+	}
+
+	// --- /my/usage: the same bucket shape, caller-scoped.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/usage?range=24h&group_by=model", nil,
+		map[string]string{"X-MaaS-Username": "alice"})
+	requireStatus(t, resp, http.StatusOK)
+	var mine map[string]any
+	json.Unmarshal(readBody(t, resp), &mine)
+	for _, row := range mine["data"].([]any) {
+		bucket := row.(map[string]any)
+		if bucket["dimensions"].(map[string]any)["model"] == "e2e-bd-model" {
+			bd := bucket["bu_cost_breakdown"].(map[string]any)
+			if got := bd["input_tokens"].(float64); got != 450 {
+				t.Fatalf("/my/usage breakdown input_tokens: got %v, want 450", got)
+			}
+		}
+	}
+}

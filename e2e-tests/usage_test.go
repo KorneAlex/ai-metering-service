@@ -1589,7 +1589,7 @@ func TestOverageRateApplication(t *testing.T) {
 		"budget_ref": budgetID,
 		"rate_ref":   normalRateID,
 		"subjects":   []map[string]string{{"kind": "tenant", "name": tenant}},
-		"overage":    map[string]any{"type": "soft", "rate_ref": overageRateID},
+		"overage":    map[string]any{"rate_ref": overageRateID},
 	})
 	requireStatus(t, resp, http.StatusCreated)
 	resp.Body.Close()

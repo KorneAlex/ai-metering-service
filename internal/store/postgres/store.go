@@ -593,7 +593,7 @@ func (s *PGStore) FindPoliciesWithRates(ctx context.Context, tenantID string, id
 			return nil, err
 		}
 		if len(overageJSON) > 0 {
-			p.Spec.Overage = &api.OverageConfig{}
+			p.Spec.Overage = &api.OverageSpec{}
 			if err := json.Unmarshal(overageJSON, p.Spec.Overage); err != nil {
 				return nil, err
 			}
@@ -1361,7 +1361,7 @@ func scanBudgetPolicyResource(s scanner) (*api.BudgetPolicyResource, error) {
 		return nil, err
 	}
 	if len(overageJSON) > 0 {
-		p.Spec.Overage = &api.OverageConfig{}
+		p.Spec.Overage = &api.OverageSpec{}
 		if err := json.Unmarshal(overageJSON, p.Spec.Overage); err != nil {
 			return nil, err
 		}

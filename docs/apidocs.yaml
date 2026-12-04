@@ -469,8 +469,7 @@ paths:
                   subjects:
                     - kind: tenant
                       name: acme-corp
-                  overage:
-                    type: soft
+                  overage: {}
       responses:
         "201":
           description: Created
@@ -1371,19 +1370,14 @@ components:
           type: string
           description: Identity of the subject (user, group, organization, or tenant name).
 
-    OverageConfig:
+    OverageSpec:
       type: object
-      required: [type]
+      description: |
+        Presence of overage on the policy means soft enforcement: continue
+        charging the budget past the limit (optionally at a different rate)
+        and admit requests with the over-budget signal. Absent means hard
+        enforcement — 429 when the budget is exceeded.
       properties:
-        type:
-          type: string
-          enum: [soft]
-          description: |
-            Only `soft` overage is supported: continue charging the budget
-            past the limit (optionally at a different rate) and admit
-            requests with the over-budget signal. Absent `overage` on the
-            policy means hard enforcement — 429 when the budget is
-            exceeded.
         rate_ref:
           type: string
           description: |
@@ -1499,7 +1493,7 @@ components:
             separate policies for per-subject customization.
         overage:
           allOf:
-            - $ref: "#/components/schemas/OverageConfig"
+            - $ref: "#/components/schemas/OverageSpec"
           description: Overage behavior when the budget is exhausted. Absent means hard enforcement.
         deduct_overage:
           type: boolean

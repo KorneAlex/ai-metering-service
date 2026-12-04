@@ -356,7 +356,7 @@ func TestResolveCharges_CatchAllVsExactRateItem(t *testing.T) {
 
 func TestResolveCharges_OverageRateAppliedWhenBudgetExhausted(t *testing.T) {
 	overagePolicy := policy("p1", "budget-1", "rate-normal", api.Subject{Kind: api.SubjectKindTenant, Name: "acme-corp"})
-	overagePolicy.Spec.Overage = &api.OverageConfig{Type: "soft", RateRef: "rate-overage"}
+	overagePolicy.Spec.Overage = &api.OverageSpec{RateRef: "rate-overage"}
 
 	s := &fakeStore{
 		policies: []api.BudgetPolicyResource{overagePolicy},
@@ -397,14 +397,18 @@ func TestResolveCharges_OverageRateAppliedWhenBudgetExhausted(t *testing.T) {
 		t.Fatalf("expected rate_ref rate-overage, got %s", charges[0].RateRef)
 	}
 
-	// Budget exactly at zero — overage rate applies (zero is exhausted).
+	// Budget exactly at zero — normal rate still applies (overage starts
+	// when balance goes negative, not at zero).
 	kv.balances["ai-metering:acme-corp:balance:budget-1"] = 0
 	charges, err = ResolveCharges(context.Background(), s, kv, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if charges[0].BUCost != overageCost {
-		t.Fatalf("at zero balance expected overage cost %d, got %d", overageCost, charges[0].BUCost)
+	if charges[0].BUCost != normalCost {
+		t.Fatalf("at zero balance expected normal cost %d, got %d", normalCost, charges[0].BUCost)
+	}
+	if charges[0].RateRef != "rate-normal" {
+		t.Fatalf("at zero balance expected rate_ref rate-normal, got %s", charges[0].RateRef)
 	}
 }
 
@@ -412,7 +416,7 @@ func TestResolveCharges_NoOverageRateUsesNormalRate(t *testing.T) {
 	// Policy has soft overage but no overage rate_ref — normal rate applies
 	// even when the budget is exhausted.
 	overagePolicy := policy("p1", "budget-1", "rate-normal", api.Subject{Kind: api.SubjectKindTenant, Name: "acme-corp"})
-	overagePolicy.Spec.Overage = &api.OverageConfig{Type: "soft"}
+	overagePolicy.Spec.Overage = &api.OverageSpec{}
 
 	s := &fakeStore{
 		policies: []api.BudgetPolicyResource{overagePolicy},

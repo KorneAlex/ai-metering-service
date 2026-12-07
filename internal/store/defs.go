@@ -83,7 +83,7 @@ type Store interface {
 	// sharing a budget within one call settle atomically, in argument
 	// order: the first charge for a budget wins, same as the per-charge
 	// loop it replaces.
-	SettleUsage(ctx context.Context, record *api.UsageRecord, charges []api.UsageCharge) ([]string, error)
+	SettleUsage(ctx context.Context, record *UsageRecord, charges []UsageCharge) ([]string, error)
 	QueryUsage(ctx context.Context, tenantID string, query *api.UsageQuery) (*api.UsageResult, error)
 	DeleteAllUsage(ctx context.Context, tenantID string) (int64, error)
 }
@@ -131,3 +131,23 @@ type BudgetRenewal struct {
 // balance is derived from the closed period's ledger — rather than skipped
 // with a stale balance behind an advanced claim.
 type RenewalFunc func(ctx context.Context, renewal *BudgetRenewal) error
+
+type UsageRecord struct {
+	ID         int64             `json:"id"`
+	TenantID   string            `json:"tenant_id"`
+	EventID    string            `json:"event_id"`
+	RequestID  string            `json:"request_id"`
+	Timestamp  time.Time         `json:"timestamp"`
+	Identity   map[string]any    `json:"identity"`
+	Resource   map[string]string `json:"resource"`
+	Usage      map[string]int64  `json:"usage"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+}
+
+type UsageCharge struct {
+	UsageID         int64            `json:"usage_id"`
+	BudgetRef       string           `json:"budget_ref"`
+	RateRef         string           `json:"rate_ref"`
+	BUCost          int64            `json:"bu_cost"`
+	BUCostBreakdown map[string]int64 `json:"bu_cost_breakdown,omitempty"`
+}

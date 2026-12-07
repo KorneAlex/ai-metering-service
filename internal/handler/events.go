@@ -163,7 +163,7 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 // queries count it, and group_by=budget shows it in the empty-budget
 // group — the unmetered-traffic view.
 func (h *EventsHandler) settleUsage(ctx context.Context, tenantID string, event *api.CloudEvent, charges []accounting.ResolvedCharge) (*settlement, error) {
-	record := &api.UsageRecord{
+	record := &store.UsageRecord{
 		TenantID:  tenantID,
 		EventID:   event.ID,
 		RequestID: event.Data.RequestID,
@@ -177,9 +177,9 @@ func (h *EventsHandler) settleUsage(ctx context.Context, tenantID string, event 
 		Usage:      event.Data.Usage,
 		Attributes: event.Data.Attributes,
 	}
-	usageCharges := make([]api.UsageCharge, len(charges))
+	usageCharges := make([]store.UsageCharge, len(charges))
 	for i, charge := range charges {
-		usageCharges[i] = api.UsageCharge{
+		usageCharges[i] = store.UsageCharge{
 			BudgetRef:       charge.Policy.Spec.BudgetRef,
 			RateRef:         charge.RateRef,
 			BUCost:          charge.BUCost,

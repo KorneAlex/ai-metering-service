@@ -179,35 +179,6 @@ type OverageSpec struct {
 	RateRef string `json:"rate_ref,omitempty"`
 }
 
-// UsageRecord is one row of the usage table: event-level facts, 1:1 with the
-// CloudEvent. Per-charge facts live in UsageCharge. Attributes are
-// query-only dimensions (filters, group_by): they never influence admission
-// or charging.
-type UsageRecord struct {
-	ID         int64             `json:"id"`
-	TenantID   string            `json:"tenant_id"`
-	EventID    string            `json:"event_id"`
-	RequestID  string            `json:"request_id"`
-	Timestamp  time.Time         `json:"timestamp"`
-	Identity   map[string]any    `json:"identity"`
-	Resource   map[string]string `json:"resource"`
-	Usage      map[string]int64  `json:"usage"`
-	Attributes map[string]string `json:"attributes,omitempty"`
-}
-
-// UsageCharge is one row of the usage_charges table: the budget a usage
-// event was charged to and what it cost there. The (usage_id, budget_ref)
-// unique constraint is the per-charge idempotency marker. BUCostBreakdown holds
-// the per-dimension partials that sum to BUCost, frozen at charge time.
-// RateRef records which rate table priced the charge — the normal rate or
-// the overage rate, so the switch is visible per charge row.
-type UsageCharge struct {
-	UsageID         int64            `json:"usage_id"`
-	BudgetRef       string           `json:"budget_ref"`
-	RateRef         string           `json:"rate_ref"`
-	BUCost          int64            `json:"bu_cost"`
-	BUCostBreakdown map[string]int64 `json:"bu_cost_breakdown,omitempty"`
-}
 
 type Identity struct {
 	User         string   `json:"user"`

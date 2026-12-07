@@ -829,7 +829,7 @@ func (s *PGStore) ListChargeTargets(ctx context.Context, tenantID, budgetID stri
 // DO NOTHING exactly like conflicts against previously settled rows.
 // RETURNING budget_ref reports exactly the newly-settled charges: the
 // caller decrements balances and recomputes flags for those alone.
-func (s *PGStore) SettleUsage(ctx context.Context, record *api.UsageRecord, charges []api.UsageCharge) ([]string, error) {
+func (s *PGStore) SettleUsage(ctx context.Context, record *store.UsageRecord, charges []store.UsageCharge) ([]string, error) {
 	identity, err := json.Marshal(record.Identity)
 	if err != nil {
 		return nil, err

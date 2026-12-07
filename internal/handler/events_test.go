@@ -38,7 +38,7 @@ func (s *fakeStore) FindPoliciesWithRates(ctx context.Context, tenantID string, 
 // SettleUsage mirrors the real CTE's semantics for the tests: each charge
 // consumes one chargeInserted flag, in order; the settled refs — those the
 // marker accepted — are returned for the handler to decrement.
-func (s *fakeStore) SettleUsage(ctx context.Context, record *api.UsageRecord, charges []api.UsageCharge) ([]string, error) {
+func (s *fakeStore) SettleUsage(ctx context.Context, record *store.UsageRecord, charges []store.UsageCharge) ([]string, error) {
 	var settled []string
 	for _, charge := range charges {
 		inserted := s.chargeInserted[s.insertChargeCalls]

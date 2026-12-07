@@ -80,8 +80,9 @@ type UtilizationPeriod struct {
 // single-round-trip result of policy resolution (budget_policies JOIN
 // rates), so per-event accounting does not pay a query per policy.
 type PolicyWithRates struct {
-	Policy BudgetPolicyResource
-	Items  []RateItem
+	Policy       BudgetPolicyResource
+	Items        []RateItem
+	OverageItems []RateItem
 }
 
 // CatalogRate is one catalog entry: pricing in integer BU per usage unit
@@ -136,11 +137,11 @@ type BudgetResource struct {
 }
 
 type BudgetPolicy struct {
-	BudgetRef     string         `json:"budget_ref"`
-	RateRef       string         `json:"rate_ref"`
-	Subjects      []Subject      `json:"subjects"`
-	Overage       *OverageConfig `json:"overage,omitempty"`
-	DeductOverage bool           `json:"deduct_overage"`
+	BudgetRef     string       `json:"budget_ref"`
+	RateRef       string       `json:"rate_ref"`
+	Subjects      []Subject    `json:"subjects"`
+	Overage       *OverageSpec `json:"overage,omitempty"`
+	DeductOverage bool         `json:"deduct_overage"`
 }
 
 type BudgetPolicyResource struct {
@@ -174,34 +175,8 @@ type Subject struct {
 	Name string      `json:"name"`
 }
 
-type OverageConfig struct {
-	Type    string `json:"type"`
+type OverageSpec struct {
 	RateRef string `json:"rate_ref,omitempty"`
-}
-
-// UsageRecord is one row of the usage table: event-level facts, 1:1 with the
-// CloudEvent. Per-charge facts live in UsageCharge. Attributes are
-// query-only dimensions (filters, group_by): they never influence admission
-// or charging.
-type UsageRecord struct {
-	ID         int64             `json:"id"`
-	TenantID   string            `json:"tenant_id"`
-	EventID    string            `json:"event_id"`
-	RequestID  string            `json:"request_id"`
-	Timestamp  time.Time         `json:"timestamp"`
-	Identity   map[string]any    `json:"identity"`
-	Resource   map[string]string `json:"resource"`
-	Usage      map[string]int64  `json:"usage"`
-	Attributes map[string]string `json:"attributes,omitempty"`
-}
-
-// UsageCharge is one row of the usage_charges table: the budget a usage
-// event was charged to and what it cost there. The (usage_id, budget_ref)
-// unique constraint is the per-charge idempotency marker.
-type UsageCharge struct {
-	UsageID   int64  `json:"usage_id"`
-	BudgetRef string `json:"budget_ref"`
-	BUCost    int64  `json:"bu_cost"`
 }
 
 type Identity struct {

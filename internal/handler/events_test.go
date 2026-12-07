@@ -38,7 +38,7 @@ func (s *fakeStore) FindPoliciesWithRates(ctx context.Context, tenantID string, 
 // SettleUsage mirrors the real CTE's semantics for the tests: each charge
 // consumes one chargeInserted flag, in order; the settled refs — those the
 // marker accepted — are returned for the handler to decrement.
-func (s *fakeStore) SettleUsage(ctx context.Context, record *api.UsageRecord, charges []api.UsageCharge) ([]string, error) {
+func (s *fakeStore) SettleUsage(ctx context.Context, record *store.UsageRecord, charges []store.UsageCharge) ([]string, error) {
 	var settled []string
 	for _, charge := range charges {
 		inserted := s.chargeInserted[s.insertChargeCalls]
@@ -150,7 +150,7 @@ func TestIngestOverlappingPoliciesShareBudget(t *testing.T) {
 				BudgetRef: "shared-budget",
 				RateRef:   "r-group",
 				Subjects:  []api.Subject{{Kind: api.SubjectKindGroup, Name: "team"}},
-				Overage:   &api.OverageConfig{Type: "soft"},
+				Overage:   &api.OverageSpec{},
 			}}, []api.RateItem{{Resource: resource, Costs: map[string]int64{"input_tokens": 3}}}),
 		},
 		// The user policy's charge inserts and decrements; the group

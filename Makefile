@@ -6,9 +6,9 @@ fmt:
 	gofmt -w .
 	cargo fmt --manifest-path metering-admission/Cargo.toml
 
-# Unit tests
+# Unit tests (excludes e2e tests that require a running server)
 test:
-	go test ./...
+	go test $(shell go list ./... | grep -v /e2e-tests)
 
 # Rust admission crate: unit tests (key vectors against the Go
 # implementation, fold semantics, CLI harness compile)

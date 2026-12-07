@@ -137,11 +137,11 @@ type BudgetResource struct {
 }
 
 type BudgetPolicy struct {
-	BudgetRef     string         `json:"budget_ref"`
-	RateRef       string         `json:"rate_ref"`
-	Subjects      []Subject      `json:"subjects"`
+	BudgetRef     string       `json:"budget_ref"`
+	RateRef       string       `json:"rate_ref"`
+	Subjects      []Subject    `json:"subjects"`
 	Overage       *OverageSpec `json:"overage,omitempty"`
-	DeductOverage bool           `json:"deduct_overage"`
+	DeductOverage bool         `json:"deduct_overage"`
 }
 
 type BudgetPolicyResource struct {
@@ -178,7 +178,6 @@ type Subject struct {
 type OverageSpec struct {
 	RateRef string `json:"rate_ref,omitempty"`
 }
-
 
 type Identity struct {
 	User         string   `json:"user"`
